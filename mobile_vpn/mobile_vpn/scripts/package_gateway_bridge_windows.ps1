@@ -1,11 +1,17 @@
+[CmdletBinding()]
+param(
+    [string]$OutputPath,
+    [string]$CertificateThumbprint,
+    [string]$TimestampServer = 'http://timestamp.digicert.com'
+)
 $ErrorActionPreference = 'Stop'
 $version = '24.22.2'
-$output = if ($args.Count -gt 0) { $args[0] } else { Join-Path $env:TEMP 'saganexus-gateway-bridge-windows-x64.exe' }
+$output = if ($OutputPath) { $OutputPath } else { Join-Path $env:TEMP 'saganexus-gateway-bridge-windows-x64.exe' }
 $output = [System.IO.Path]::GetFullPath($output)
 if ([System.IO.Path]::GetExtension($output).ToLowerInvariant() -ne '.exe') { throw 'O pacote Windows deve ser um executável .exe.' }
 $iexpress = Join-Path $env:WINDIR 'System32\iexpress.exe'
 if (-not (Test-Path $iexpress -PathType Leaf)) { throw 'IExpress não encontrado no Windows.' }
-$files = @('gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'install_gateway_bridge_windows.ps1')
+$files = @('gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'install_gateway_bridge_windows.ps1', 'uninstall_gateway_bridge_windows.ps1')
 foreach ($file in $files) {
     if (-not (Test-Path (Join-Path $PSScriptRoot $file) -PathType Leaf)) { throw 'Fontes da ponte incompletas.' }
 }
@@ -38,6 +44,7 @@ try {
     Copy-Item (Join-Path $PSScriptRoot 'gateway_lan_bridge.ts') $package
     Copy-Item (Join-Path $PSScriptRoot 'bridge_pairing_relay.ts') $package
     Copy-Item (Join-Path $PSScriptRoot 'install_gateway_bridge_windows.ps1') (Join-Path $package 'install.ps1')
+    Copy-Item (Join-Path $PSScriptRoot 'uninstall_gateway_bridge_windows.ps1') $package
     $installCommand = "@echo off`r`npowershell.exe -NoProfile -ExecutionPolicy Bypass -File `"%~dp0install.ps1`"`r`nexit /b %ERRORLEVEL%`r`n"
     Set-Content -Path (Join-Path $package 'install.cmd') -Encoding ASCII -Value $installCommand
     $sed = Join-Path $work 'bridge.sed'
@@ -56,6 +63,11 @@ try {
     Set-Content -Path $sed -Encoding ASCII -Value $sedContent
     & $iexpress /N $sed
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $pending -PathType Leaf)) { throw 'IExpress não conseguiu criar o instalador EXE.' }
+    if ($CertificateThumbprint) {
+        $certificate = Get-ChildItem "Cert:\CurrentUser\My\$CertificateThumbprint" -ErrorAction Stop
+        $signature = Set-AuthenticodeSignature -FilePath $pending -Certificate $certificate -TimestampServer $TimestampServer
+        if ($signature.Status -ne 'Valid') { throw "Assinatura Authenticode inválida: $($signature.Status)" }
+    }
     $acl = Get-Acl $pending
     $acl.SetAccessRuleProtection($true, $false)
     $acl.SetAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($sid, 'FullControl', 'Allow')))

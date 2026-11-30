@@ -19,4 +19,15 @@ A instalação pede elevação uma vez para tentar habilitar o compartilhamento 
 
 O cliente OpenSSH do Windows precisa estar instalado, incluindo `ssh.exe` e `ssh-keyscan.exe`; o instalador verifica isso antes de alterar a instalação existente.
 
+## Assinatura Authenticode
+
+O EXE pode ser assinado no Windows após a geração, usando um certificado de código já instalado em `Cert:\CurrentUser\My`; nenhum certificado, chave privada ou segredo deve entrar no repositório ou no pacote. Em PowerShell elevado, execute o empacotador informando somente a impressão digital do certificado:
+
+```powershell
+.\scripts\package_gateway_bridge_windows.ps1 -OutputPath .\saganexus-gateway-bridge.exe -CertificateThumbprint '<THUMBPRINT>'
+Get-AuthenticodeSignature .\saganexus-gateway-bridge.exe
+```
+
+O empacotador exige status `Valid` e usa timestamping; se a assinatura for omitida, o EXE continua sendo gerado sem assinatura para validação local. A publicação deve aceitar apenas um resultado `Valid` e a política de certificado da organização.
+
 Para remover, abra o Agendador de Tarefas, exclua `SagaNexus Gateway Bridge` e remova `%LOCALAPPDATA%\SagaNexus\GatewayBridge`.

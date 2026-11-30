@@ -4,7 +4,7 @@ import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { cpus, hostname, networkInterfaces, userInfo } from 'node:os'
+import { cpus, hostname, networkInterfaces } from 'node:os'
 import { readFileSync } from 'node:fs'
 import { BridgePairingRelay, bootstrapBridgeInstallation, prepareBridgeInstallation } from './bridge_pairing_relay.ts'
 import { fileURLToPath } from 'node:url'
@@ -122,7 +122,7 @@ function pcModel() {
   }
   return `${hostname()} (${cpus()[0]?.model ?? 'PC'})`
 }
-const pcIdentity = { model: pcModel(), username: userInfo().username }
+const pcIdentity = { model: pcModel() }
 function allowed(address = '') {
   const source = address.startsWith('::ffff:') ? address.slice(7) : address
   return source === '127.0.0.1' || source === '::1' || source.startsWith(wifiPrefix) || source === bind
