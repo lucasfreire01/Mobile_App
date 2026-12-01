@@ -24,6 +24,7 @@ def build_package(api_url: str, output: Path, ca_bundle: Path) -> None:
     files = {
         "install.sh": root / "browan_package/install.sh",
         "gateway_enrollment_agent.sh": root / "gateway_enrollment_agent.sh",
+        "gateway_discovery_beacon.sh": root / "browan_package/gateway_discovery_beacon.sh",
         "enroll.cgi": root / "browan_package/enroll.cgi",
         "ca-bundle.pem": ca_bundle,
     }

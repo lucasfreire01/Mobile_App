@@ -2,9 +2,28 @@
 set -eu
 
 if [ "${QUERY_STRING:-}" = "identity=1" ]; then
-  mac=$(cat /sys/class/net/eth0/address 2>/dev/null || true)
-  serial=$(fw_printenv -n serial 2>/dev/null || true)
-  model=$(sed -n 's/^NAME=//p' /etc/os-release 2>/dev/null | tr -d '"')
+  iface=''
+  for candidate in /sys/class/net/*; do
+    name=${candidate##*/}
+    [ "$name" != lo ] || continue
+    [ -e "$candidate/device" ] || continue
+    [ ! -d "$candidate/wireless" ] || continue
+    [ "$(cat "$candidate/carrier" 2>/dev/null || echo 0)" = 1 ] || continue
+    if [ -n "$iface" ]; then
+      printf 'Status: 409 Conflict\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+      printf '{"error":"ambiguous-ethernet"}\n'
+      exit 0
+    fi
+    iface=$name
+  done
+  if [ -z "$iface" ]; then
+    printf 'Status: 409 Conflict\r\nContent-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
+    printf '{"error":"ethernet-unavailable"}\n'
+    exit 0
+  fi
+  mac=$(cat "/sys/class/net/$iface/address" 2>/dev/null || true)
+  serial=$(fw_printenv -n serial 2>/dev/null | tr -cd 'A-Za-z0-9._:-' | cut -c1-128 || true)
+  model=$(sed -n 's/^NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | tr -cd 'A-Za-z0-9._ -' | cut -c1-128 || true)
   printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n'
   printf '{"model":"%s","mac":"%s","serial":"%s"}\n' "$model" "$mac" "$serial"
   exit 0

@@ -38,6 +38,7 @@ export default function NewGatewayScreen() {
   const [selectedGateway, setSelectedGateway] = useState<LocalGateway | null>(null);
   const [localBridges, setLocalBridges] = useState<LocalBridge[]>([]);
   const [selectedBridge, setSelectedBridge] = useState<LocalBridge | null>(null);
+  const [activatingBridge, setActivatingBridge] = useState(false);
   const [scanning, setScanning] = useState(false);
   const knownBridgeHosts = useRef<string[]>([]);
   const [gatewayId, setGatewayId] = useState<number | null>(null);
@@ -51,6 +52,24 @@ export default function NewGatewayScreen() {
   usePreventRemove(pairingBusy);
 
   useEffect(() => () => pairingRequest.current?.abort(), []);
+
+  async function selectBridge(bridge: LocalBridge) {
+    setSelectedBridge(bridge);
+    setLocalGateways(bridge.gateways);
+    setSelectedGateway(null);
+    setPairingError(null);
+    if (bridge.pairing) return;
+    setActivatingBridge(true);
+    try {
+      const activated = await bootstrapLocalBridge(bridge, getApiUrl(), apiFetch);
+      setSelectedBridge(activated);
+      setLocalBridges((current) => current.map((item) => item.host === activated.host ? activated : item));
+    } catch (activationError) {
+      setPairingError(activationError instanceof Error ? activationError.message : "Não foi possível ativar a ponte neste PC.");
+    } finally {
+      setActivatingBridge(false);
+    }
+  }
 
   async function startPairing() {
     if (pairingRequest.current) return;
@@ -157,7 +176,7 @@ export default function NewGatewayScreen() {
         <Pressable
           key={bridge.host}
           disabled={pairingBusy}
-          onPress={() => { setSelectedBridge(bridge); setLocalGateways(bridge.gateways); setPairingError(null); }}
+          onPress={() => void selectBridge(bridge)}
           className="rounded-xl border border-slate-200 bg-white p-3"
         >
           <Text className="font-semibold text-slate-900">{bridge.model}</Text>
@@ -170,6 +189,7 @@ export default function NewGatewayScreen() {
             <Text className="font-semibold text-brand-blueDark">← Voltar à lista de PCs</Text>
           </Pressable>
           <Text className="text-sm text-slate-600">{selectedBridge.model} · {selectedBridge.username}</Text>
+          {activatingBridge ? <Text className="text-sm text-slate-600">Ativando ponte para pareamento…</Text> : null}
           {localGateways.map((gateway) => (
             <Pressable
               key={gateway.mac}
@@ -272,7 +292,7 @@ export default function NewGatewayScreen() {
               </View>
               {pairingStatus !== "pending" && pairingStatus !== "paired" ? <Text className="text-sm leading-5 text-slate-600">Confira o gateway selecionado e toque em parear. A ponte faz a conexão automaticamente.</Text> : null}
               {!selectedBridge?.pairing && pairingStatus !== "pending" && pairingStatus !== "paired" ? <Text className="text-sm leading-5 text-amber-800">A ponte será ativada automaticamente ao iniciar o pareamento.</Text> : null}
-              <Pressable accessibilityRole="button" disabled={pairingBusy || pairingStatus === "paired" || pairingStatus === "pending" || !selectedBridge || !selectedGateway} onPress={() => void startPairing()} className={`min-h-12 items-center justify-center rounded-xl px-3 ${pairingBusy || pairingStatus === "paired" || pairingStatus === "pending" || !selectedBridge || !selectedGateway ? "bg-slate-300" : "bg-brand-blue"}`}>
+              <Pressable accessibilityRole="button" disabled={activatingBridge || pairingBusy || pairingStatus === "paired" || pairingStatus === "pending" || !selectedBridge?.pairing || !selectedGateway} onPress={() => void startPairing()} className={`min-h-12 items-center justify-center rounded-xl px-3 ${activatingBridge || pairingBusy || pairingStatus === "paired" || pairingStatus === "pending" || !selectedBridge?.pairing || !selectedGateway ? "bg-slate-300" : "bg-brand-blue"}`}>
                 <Text className="text-center font-semibold text-white">{pairingBusy ? "Pareando…" : pairingStatus === "pending" ? "Recebimento confirmado" : pairingStatus === "paired" ? "Pareamento concluído" : "Parear gateway"}</Text>
               </Pressable>
               {pairingStatus === "pending" ? <Text accessibilityLiveRegion="polite" className="text-sm leading-5 text-slate-600">O gateway recebeu o pareamento. A confirmação online pode levar mais tempo. Acompanhe pela lista de gateways; não é necessário parear novamente.</Text> : null}

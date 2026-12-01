@@ -9,11 +9,18 @@ import { test } from 'node:test';
 
 test('rediscovers the same gateway after cable loss and reuses released ports safely', async (t) => {
   const oldArgv = process.argv;
+  const oldEthernetInterface = process.env.SAGANEXUS_ETHERNET_INTERFACE;
   process.argv = ['node', 'fixture', '192.0.2.1', '198.51.100.1'];
-  t.after(() => { process.argv = oldArgv; t.mock.restoreAll(); syncBuiltinESMExports(); });
+  process.env.SAGANEXUS_ETHERNET_INTERFACE = 'Conexão de Área Local 2';
+  t.after(() => {
+    process.argv = oldArgv;
+    if (oldEthernetInterface === undefined) delete process.env.SAGANEXUS_ETHERNET_INTERFACE;
+    else process.env.SAGANEXUS_ETHERNET_INTERFACE = oldEthernetInterface;
+    t.mock.restoreAll(); syncBuiltinESMExports();
+  });
   let currentInterfaces = {
     WiFi: [{ address: '198.51.100.1', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
-    Ethernet: [{ address: '203.0.113.1', netmask: '255.255.255.128', family: 'IPv4', internal: false }],
+    'Conexão de Área Local 2': [{ address: '203.0.113.1', netmask: '255.255.255.128', family: 'IPv4', internal: false }],
   };
   t.mock.method(os, 'networkInterfaces', () => currentInterfaces);
   syncBuiltinESMExports();
@@ -57,6 +64,7 @@ test('rediscovers the same gateway after cable loss and reuses released ports sa
     handler({ method: 'GET', url: '/saganexus-discovery', socket: { remoteAddress: '192.0.2.2' } }, {
       setHeader() {}, end(body) { result = JSON.parse(body); },
     });
+    assert.equal(result.pc.username, process.env.USERNAME || process.env.USER || os.hostname());
     return result.gateways;
   }
   assert.equal(discovery().length, 2, 'parallel discovery must allocate distinct ports');
@@ -64,7 +72,7 @@ test('rediscovers the same gateway after cable loss and reuses released ports sa
 
   currentInterfaces = {
     WiFi: [{ address: '198.51.100.1', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
-    Ethernet: [{ address: '192.0.2.129', netmask: '255.255.255.128', family: 'IPv4', internal: false }],
+    'Conexão de Área Local 2': [{ address: '192.0.2.129', netmask: '255.255.255.128', family: 'IPv4', internal: false }],
   };
   online = new Set(['192.0.2.130']);
   await scan();
@@ -72,7 +80,7 @@ test('rediscovers the same gateway after cable loss and reuses released ports sa
 
   currentInterfaces = {
     WiFi: [{ address: '198.51.100.1', netmask: '255.255.255.0', family: 'IPv4', internal: false }],
-    Ethernet: [{ address: '203.0.113.1', netmask: '255.255.255.128', family: 'IPv4', internal: false }],
+    'Conexão de Área Local 2': [{ address: '203.0.113.1', netmask: '255.255.255.128', family: 'IPv4', internal: false }],
   };
   online = new Set(['203.0.113.20']);
   await scan();

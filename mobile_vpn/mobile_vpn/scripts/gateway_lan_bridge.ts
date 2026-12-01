@@ -1,18 +1,22 @@
 // Node 24: node scripts/gateway_lan_bridge.ts <Wi-Fi IP> <Ethernet IP>
 // Discovery carries public identity only. Pairing uses the authenticated HTTPS relay.
 import http from 'node:http'
+import dgram from 'node:dgram'
 import https from 'node:https'
 import net from 'node:net'
 import { execFileSync } from 'node:child_process'
 import { cpus, hostname, networkInterfaces } from 'node:os'
 import { readFileSync } from 'node:fs'
-import { BridgePairingRelay, bootstrapBridgeInstallation, prepareBridgeInstallation } from './bridge_pairing_relay.ts'
+import {
+  BridgePairingRelay,
+  bootstrapBridgeInstallation,
+  prepareBridgeInstallation,
+} from './bridge_pairing_relay.ts'
 import { fileURLToPath } from 'node:url'
 
 type LocalIPv4Interface = { name: string; address: string; netmask: string }
 function readInterfaces(): LocalIPv4Interface[] {
-  return Object.entries(networkInterfaces()).flatMap(
-  ([name, records]) =>
+  return Object.entries(networkInterfaces()).flatMap(([name, records]) =>
     (records ?? [])
       .filter(
         (record) =>
@@ -24,11 +28,11 @@ function readInterfaces(): LocalIPv4Interface[] {
       .map((record) => ({ name, address: record.address, netmask: record.netmask }))
   )
 }
-const interfaces = readInterfaces()
 const ignoredInterface =
   /virtual|loopback|bluetooth|tailscale|zerotier|vpn|tunnel|docker|podman|wsl|hyper-v|vethernet|bridge/i
-function selectInterface(label: string, pattern: RegExp) {
-  const matches = interfaces.filter(
+const ethernetPattern = /(^en[opsx]|^eth\d|ethernet|local area connection)/i
+function selectInterface(label: string, pattern: RegExp, candidates = readInterfaces()) {
+  const matches = candidates.filter(
     (item) => !ignoredInterface.test(item.name) && pattern.test(item.name)
   )
   if (matches.length !== 1) {
@@ -37,22 +41,40 @@ function selectInterface(label: string, pattern: RegExp) {
       `Expected one ${label} IPv4 interface, found ${choices}. Pass Wi-Fi and Ethernet IPs explicitly to override.`
     )
   }
-  return matches[0].address
+  return matches[0]
 }
 const suppliedAddresses = process.argv.slice(2)
-if (suppliedAddresses.length !== 0 && suppliedAddresses.length !== 2) {
+if (![0, 1, 2].includes(suppliedAddresses.length)) {
   throw new Error(
     'Pass either no arguments for automatic detection or both Wi-Fi and Ethernet IPv4 addresses'
   )
 }
-const [bind, ethernet] =
-  suppliedAddresses.length === 2
-    ? suppliedAddresses
-    : [
-        selectInterface('Wi-Fi', /(^wl|wi-?fi|wlan|wireless)/i),
-        selectInterface('Ethernet', /(^en[opsx]|^eth\d|ethernet|local area connection)/i),
-      ]
-if (!net.isIPv4(bind) || !net.isIPv4(ethernet)) throw new Error('IPv4 required')
+const bind = suppliedAddresses.length > 0
+  ? suppliedAddresses[0]
+  : selectInterface('Wi-Fi', /(^wl|wi-?fi|wlan|wireless)/i).address
+const ethernet = suppliedAddresses.length === 2 ? suppliedAddresses[1] : undefined
+if (!net.isIPv4(bind) || (ethernet && !net.isIPv4(ethernet))) throw new Error('IPv4 required')
+// Even when addresses were supplied by the installer, require one physical
+// Ethernet identity. Its address can change later when ICS/DHCP reconfigures it.
+function selectedEthernetName() {
+  const matches = readInterfaces().filter(
+    (item) => !ignoredInterface.test(item.name) && ethernetPattern.test(item.name)
+  )
+  const names = [...new Set(matches.map((item) => item.name))]
+  if (names.length > 1) {
+    const choices = matches.map((item) => `${item.name}=${item.address}`).join(', ')
+    throw new Error(`Expected one Ethernet IPv4 interface, found ${choices}.`)
+  }
+  return names[0]
+}
+// The Windows installer selects a physical adapter by its hardware type. Keep
+// scanning that exact adapter even when Windows uses a localized/custom name.
+const ethernetName = process.env.SAGANEXUS_ETHERNET_INTERFACE ||
+  (suppliedAddresses.length === 2 ? selectedEthernetName() : undefined)
+if (process.env.SAGANEXUS_DHCP === '1') {
+  process.env.SAGANEXUS_DHCP_BIND = ethernet ?? ''
+  await import('./gateway_dhcp.ts')
+}
 const wifiPrefix = bind.split('.').slice(0, 3).join('.') + '.'
 const MAX_HOSTS_PER_NETWORK = 4096
 const MAX_CANDIDATES = 8192
@@ -60,6 +82,37 @@ const devices = new Map<
   string,
   { ip: string; model: string; mac: string; serial: string; port: number }
 >()
+type GatewayAnnouncement = { ip: string; mac: string; serial: string }
+const announcedGateways = new Map<string, GatewayAnnouncement>()
+const discoverySocket = dgram.createSocket('udp4')
+discoverySocket.on('message', (message, remote) => {
+  try {
+    const value = JSON.parse(message.toString()) as Record<string, unknown>
+    if (
+      value.service === 'saganexus-gateway-discovery-v1' &&
+      typeof value.ip === 'string' &&
+      value.ip === remote.address &&
+      net.isIPv4(value.ip) &&
+      typeof value.prefix === 'number' &&
+      Number.isInteger(value.prefix) &&
+      value.prefix >= 1 &&
+      value.prefix <= 32 &&
+      typeof value.mac === 'string' &&
+      /^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(value.mac) &&
+      typeof value.serial === 'string' &&
+      value.serial.length <= 128
+    )
+      announcedGateways.set(value.ip, {
+        ip: value.ip,
+        mac: value.mac.toLowerCase(),
+        serial: value.serial,
+      })
+  } catch {}
+})
+discoverySocket.on('error', (error) =>
+  console.warn(`Gateway beacon listener unavailable: ${error.message}`)
+)
+discoverySocket.bind(8786, '0.0.0.0', () => discoverySocket.setBroadcast(true))
 const tunnels = new Map<string, net.Server>()
 const allocatedPorts = new Map<string, number>()
 let pairingRelay: BridgePairingRelay | undefined
@@ -122,10 +175,15 @@ function pcModel() {
   }
   return `${hostname()} (${cpus()[0]?.model ?? 'PC'})`
 }
-const pcIdentity = { model: pcModel() }
+const pcIdentity = {
+  model: pcModel(),
+  username: process.env.USERNAME || process.env.USER || hostname(),
+}
 function allowed(address = '') {
   const source = address.startsWith('::ffff:') ? address.slice(7) : address
-  return source === '127.0.0.1' || source === '::1' || source.startsWith(wifiPrefix) || source === bind
+  return (
+    source === '127.0.0.1' || source === '::1' || source.startsWith(wifiPrefix) || source === bind
+  )
 }
 function identity(ip: string): Promise<Record<string, unknown> | null> {
   return new Promise((resolve) => {
@@ -159,24 +217,38 @@ function identity(ip: string): Promise<Record<string, unknown> | null> {
   })
 }
 export async function scan() {
-  const networks = readInterfaces()
-    .filter((item) => !ignoredInterface.test(item.name))
-    .map(({ address, netmask }) => {
-      const ip = address.split('.').map(Number)
-      const mask = netmask.split('.').map(Number)
-      const network = ip.map((octet, index) => octet & mask[index])
-      const hostCount = Math.min(
-        MAX_HOSTS_PER_NETWORK,
-        2 ** (32 - mask.reduce((value, octet) => value + octet.toString(2).split('0').join('').length, 0))
+  const ethernetInterface = ethernetName
+    ? readInterfaces().filter((item) => item.name === ethernetName)
+    : readInterfaces().filter(
+        (item) => !ignoredInterface.test(item.name) && ethernetPattern.test(item.name)
       )
-      return { network, hostCount }
-    })
-  const queue = networks.flatMap(({ network, hostCount }) =>
-    Array.from({ length: hostCount }, (_, offset) => {
-      const value = network.reduce((result, octet, index) => result + (octet << (24 - index * 8)), offset)
-      return [24, 16, 8, 0].map((shift) => (value >>> shift) & 255).join('.')
-    })
-  ).filter((ip, index, ips) => ip !== ethernet && index < MAX_CANDIDATES && ips.indexOf(ip) === index)
+  const networks = ethernetInterface.map(({ address, netmask }) => {
+    const ip = address.split('.').map(Number)
+    const mask = netmask.split('.').map(Number)
+    const network = ip.map((octet, index) => octet & mask[index])
+    const hostCount = Math.min(
+      MAX_HOSTS_PER_NETWORK,
+      2 **
+        (32 -
+          mask.reduce((value, octet) => value + octet.toString(2).split('0').join('').length, 0))
+    )
+    return { network, hostCount }
+  })
+  const queue = [
+    ...announcedGateways.keys(),
+    ...networks.flatMap(({ network, hostCount }) =>
+      Array.from({ length: hostCount }, (_, offset) => {
+        const value = network.reduce(
+          (result, octet, index) => result + (octet << (24 - index * 8)),
+          offset
+        )
+        return [24, 16, 8, 0].map((shift) => (value >>> shift) & 255).join('.')
+      })
+    ),
+  ].filter(
+    (ip, index, ips) =>
+      ip !== ethernetInterface[0]?.address && index < MAX_CANDIDATES && ips.indexOf(ip) === index
+  )
   const seen = new Set<string>()
   await Promise.all(
     Array.from({ length: 16 }, async () => {
@@ -187,6 +259,13 @@ export async function scan() {
           typeof data.model !== 'string' ||
           typeof data.mac !== 'string' ||
           !/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(data.mac)
+        )
+          continue
+        const announcement = announcedGateways.get(ip)
+        if (
+          announcement &&
+          (data.mac.toLowerCase() !== announcement.mac ||
+            (announcement.serial && data.serial !== announcement.serial))
         )
           continue
         seen.add(ip)
