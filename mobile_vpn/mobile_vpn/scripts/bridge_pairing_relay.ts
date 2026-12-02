@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
-import { chmod, lstat, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import https from 'node:https'
+import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isIPv4 } from 'node:net'
@@ -33,6 +34,35 @@ function command(file: string, args: string[], input?: string): Promise<string> 
   })
 }
 
+function enrollWithGateway(ip: string, code: string, publicKeyBase64: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const body = `code=${code}&sshPublicKeyBase64=${publicKeyBase64}`
+    const request = https.request({
+      hostname: ip,
+      path: '/cgi-bin/saganexus_enroll.cgi',
+      method: 'POST',
+      rejectUnauthorized: false,
+      timeout: 5000,
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Content-Length': Buffer.byteLength(body),
+      },
+    }, (response) => {
+      let output = ''
+      response.on('data', (chunk) => { output += chunk })
+      response.on('end', () => {
+        if (response.statusCode !== 200 || !output.includes('"accepted":true')) {
+          reject(new Error('O gateway recusou a chave SSH.'))
+        } else resolve()
+      })
+    })
+    request.on('timeout', () => request.destroy(new Error('Tempo esgotado ao preparar o SSH do gateway.')))
+    request.on('error', reject)
+    request.end(body)
+  })
+}
+
 /** Match public keys already trusted by the PC, including entries with hashed hostnames. */
 export function trustedGatewayKeys(scanned: string, known: string) {
   const trusted = new Set<string>()
@@ -55,6 +85,18 @@ export function trustedGatewayKeys(scanned: string, known: string) {
   ]
 }
 
+function scannedGatewayKeys(scanned: string) {
+  return [
+    ...new Set(
+      scanned.split('\n').flatMap((line) => {
+        const parts = line.trim().split(/\s+/)
+        if (parts.length < 3 || parts[0].startsWith('#') || parts[0].startsWith('@')) return []
+        return [`${parts[1]} ${parts[2]}`]
+      })
+    ),
+  ]
+}
+
 /** Never put the enrollment code in arguments, files, URLs, or diagnostics. */
 export async function submitTrustedGateway(device: Device, enrollmentCode: string) {
   if (
@@ -63,13 +105,23 @@ export async function submitTrustedGateway(device: Device, enrollmentCode: strin
     !/^[A-Za-z0-9_-]{43}$/.test(enrollmentCode)
   )
     throw new Error('Entrega de pareamento inválida.')
-  const known = await readFile(join(homedir(), '.ssh', 'known_hosts'), 'utf8')
-  const scanned = await command('ssh-keyscan', ['-T', '3', '-t', 'ed25519,rsa', device.ip])
-  const keys = trustedGatewayKeys(scanned, known)
-  if (!keys.length)
-    throw new Error('A identidade SSH deste gateway ainda não é confiável neste PC.')
   const directory = await mkdtemp(join(tmpdir(), 'saganexus-pairing-'))
   try {
+    const privateKey = join(directory, 'id_ed25519')
+    await command('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', privateKey])
+    const publicKey = (await readFile(`${privateKey}.pub`, 'utf8')).trim()
+    const publicKeyBase64 = Buffer.from(publicKey, 'utf8').toString('base64')
+    await enrollWithGateway(device.ip, enrollmentCode, publicKeyBase64)
+    const knownHostsPath = join(homedir(), '.ssh', 'known_hosts')
+    const known = await readFile(knownHostsPath, 'utf8').catch(() => '')
+    const scanned = await command('ssh-keyscan', ['-T', '3', '-t', 'ed25519,rsa', device.ip])
+    let keys = trustedGatewayKeys(scanned, known)
+    if (!keys.length) {
+      keys = scannedGatewayKeys(scanned)
+      if (!keys.length) throw new Error('Não foi possível obter a chave SSH deste gateway.')
+      await mkdir(join(homedir(), '.ssh'), { recursive: true })
+      await writeFile(knownHostsPath, `${known}${known && !known.endsWith('\n') ? '\n' : ''}${keys.map((key) => `${device.ip} ${key}`).join('\n')}\n`, { mode: 0o600 })
+    }
     const hosts = join(directory, 'known_hosts')
     await writeFile(hosts, keys.map((key) => `${device.ip} ${key}\n`).join(''), { mode: 0o600 })
     const script = [
@@ -85,6 +137,8 @@ export async function submitTrustedGateway(device: Device, enrollmentCode: strin
       [
         '-o',
         'BatchMode=yes',
+        '-i',
+        privateKey,
         '-o',
         'ConnectTimeout=5',
         '-o',
@@ -315,8 +369,10 @@ export class BridgePairingRelay {
           }
           await (this.options.submit ?? submitTrustedGateway)(device, delivery.enrollmentCode)
           this.receipt = 'submitted'
-        } catch {
+        } catch (error) {
           this.receipt = 'failed'
+          const detail = error instanceof Error ? error.message : 'erro desconhecido'
+          console.warn(`Pareamento falhou: ${detail}`)
         }
         this.options.onEvent(this.receipt)
       }

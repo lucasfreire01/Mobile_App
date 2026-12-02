@@ -65,9 +65,9 @@ if [ -n "${HTTP_ORIGIN:-}" ] && [ "$HTTP_ORIGIN" != "https://$HTTP_HOST" ]; then
 fi
 length=${CONTENT_LENGTH:-0}
 case "$length" in ''|*[!0-9]*) error_page 'Invalid request.'; exit 0 ;; esac
-[ "$length" -eq 48 ] || { error_page 'Invalid request.'; exit 0; }
-body=$(dd bs=1 count=48 2>/dev/null)
-case "$body" in code=*) code=${body#code=} ;; *) code='' ;; esac
+[ "$length" -ge 48 ] && [ "$length" -le 4096 ] || { error_page 'Invalid request.'; exit 0; }
+body=$(dd bs=1 count="$length" 2>/dev/null)
+case "$body" in code=*) code=${body#code=}; code=${code%%&sshPublicKeyBase64=*} ;; *) code='' ;; esac
 case "$code" in *[!A-Za-z0-9_-]*|'') code='' ;; esac
 [ "${#code}" -eq 43 ] || { error_page 'Invalid enrollment code.'; exit 0; }
 [ -s /etc/saganexus/bootstrap.conf ] || { error_page 'Package is not configured.'; exit 0; }
@@ -77,10 +77,27 @@ case "$API_URL" in https://[A-Za-z0-9.-]*|https://[A-Za-z0-9.-]*:[0-9]*) ;; *) e
 temp=$(mktemp /etc/saganexus/enrollment.XXXXXX)
 trap 'rm -f "$temp"' EXIT HUP INT TERM
 umask 077
+public_key_file=''
+case "$body" in *'&sshPublicKeyBase64='*)
+  public_key_base64=${body#*&sshPublicKeyBase64=}
+  case "$public_key_base64" in ''|*[!A-Za-z0-9+/=]*) error_page 'Invalid SSH public key.'; exit 0 ;; esac
+  public_key_file=$(mktemp /etc/saganexus/ssh-key.XXXXXX)
+  if ! printf '%s' "$public_key_base64" | busybox base64 -d > "$public_key_file" 2>/dev/null; then error_page 'Invalid SSH public key.'; exit 0; fi
+  key_line=$(tr -d '\r\n' < "$public_key_file")
+  case "$key_line" in ssh-ed25519\ *|ssh-rsa\ *) ;; *) error_page 'Invalid SSH public key.'; exit 0 ;; esac
+  ;;
+esac
 printf "API_URL='%s'\nENROLLMENT_CODE='%s'\nCA_BUNDLE='%s'\n" "$API_URL" "$code" "$CA_BUNDLE" > "$temp"
 chmod 600 "$temp"
 mv "$temp" /etc/saganexus/enrollment.conf
 trap - EXIT HUP INT TERM
+if [ -n "$public_key_file" ]; then
+  mkdir -p /root/.ssh
+  chmod 700 /root/.ssh
+  cat "$public_key_file" >> /root/.ssh/authorized_keys
+  chmod 600 /root/.ssh/authorized_keys
+  rm -f "$public_key_file"
+fi
 /usr/sbin/saganexus-enrollment-agent >/dev/null 2>&1 </dev/null &
 if [ "${HTTP_ACCEPT:-}" = application/json ]; then
   printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"accepted":true}\n'
