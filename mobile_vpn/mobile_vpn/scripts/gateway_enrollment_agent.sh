@@ -16,8 +16,8 @@ CA_BUNDLE=${CA_BUNDLE:-/etc/saganexus/ca-bundle.pem}
 case "$API_URL" in https://*) ;; *) exit 1 ;; esac
 case "$ENROLLMENT_CODE" in *[!A-Za-z0-9_-]*|'') exit 1 ;; esac
 [ "${#ENROLLMENT_CODE}" -eq 43 ] || exit 1
-which curl >/dev/null 2>&1 || exit 1
-which jq >/dev/null 2>&1 || exit 1
+which wget >/dev/null 2>&1 || exit 1
+which openssl >/dev/null 2>&1 || exit 1
 busybox --list | grep -q '^base64$' || exit 1
 
 mkdir -p /var/run /etc/saganexus
@@ -33,20 +33,24 @@ umask 077
 API_URL=${API_URL%/}
 HOST_KEY=/etc/ssh/ssh_host_ed25519_key.pub
 [ -s "$HOST_KEY" ] || exit 1
-ssh_fingerprint=$(ssh-keygen -l -f "$HOST_KEY" -E sha256 | awk '{print $2}')
+ssh_key_data=$(awk 'NF >= 2 { print $2; exit }' "$HOST_KEY")
+[ -n "$ssh_key_data" ] || exit 1
+ssh_fingerprint=SHA256:$(printf '%s' "$ssh_key_data" | busybox base64 -d 2>/dev/null | openssl dgst -sha256 -binary | busybox base64 | tr -d '=\n')
 printf '%s\n' "$ssh_fingerprint" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || exit 1
 printf '{"code":"%s","sshHostKeyFingerprint":"%s"}' "$ENROLLMENT_CODE" "$ssh_fingerprint" > "$WORK/request.json"
-if ! curl --cacert "$CA_BUNDLE" --fail --silent --show-error --max-time 30 \
-  -H 'Content-Type: application/json' \
-  --data-binary "@$WORK/request.json" \
-  "$API_URL/api/v1/gateways/enrollment/claim" > "$WORK/response.json"; then
+if ! busybox wget --ca-certificate="$CA_BUNDLE" -T 30 -O "$WORK/response.json" \
+  --header='Content-Type: application/json' \
+  --post-file="$WORK/request.json" \
+  "$API_URL/api/v1/gateways/enrollment/claim"; then
   exit 1
 fi
 
-gateway_id=$(jq -er '.gateway.id' "$WORK/response.json")
-management_ip=$(jq -er '.gateway.managementIpAddress' "$WORK/response.json")
-format=$(jq -er '.vpn.format' "$WORK/response.json")
-profile_base64=$(jq -er '.vpn.contentBase64' "$WORK/response.json")
+json_string() { awk -v key="$1" 'match($0, "\"" key "\"[[:space:]]*:[[:space:]]*\"[^\"]*\"") { value=substr($0, RSTART); sub("^[^:]*:[[:space:]]*\"", "", value); sub("\".*$", "", value); print value; exit }' "$WORK/response.json"; }
+json_number() { awk -v key="$1" 'match($0, "\"" key "\"[[:space:]]*:[[:space:]]*[0-9]+") { value=substr($0, RSTART); sub("^[^:]*:[[:space:]]*", "", value); sub("[^0-9].*$", "", value); print value; exit }' "$WORK/response.json"; }
+gateway_id=$(json_number id)
+management_ip=$(json_string managementIpAddress)
+format=$(json_string format)
+profile_base64=$(json_string contentBase64)
 
 case "$gateway_id" in ''|*[!0-9]*) exit 1 ;; esac
 case "$format" in openvpn) ;; *) exit 1 ;; esac
@@ -76,9 +80,9 @@ if [ -f "$OPENVPN_CONFIG" ]; then cp -p "$OPENVPN_CONFIG" "$WORK/previous-client
 if [ -f "$MGMT_SCRIPT" ]; then cp -p "$MGMT_SCRIPT" "$WORK/previous-mgmtip"; fi
 
 if [ -f "$OPENVPN_CONFIG" ] && [ "$(cat "$WORK/client.conf")" = "$(cat "$OPENVPN_CONFIG")" ] && ifconfig tun0 2>/dev/null | grep -q 'inet addr:'; then
-  curl --cacert "$CA_BUNDLE" --fail --silent --show-error --max-time 15 \
-    -H 'Content-Type: application/json' --data-binary "@$WORK/request.json" \
-    "$API_URL/api/v1/gateways/enrollment/complete" >/dev/null
+  busybox wget --ca-certificate="$CA_BUNDLE" -T 15 -O /dev/null \
+    --header='Content-Type: application/json' --post-file="$WORK/request.json" \
+    "$API_URL/api/v1/gateways/enrollment/complete"
   rm -f "$CONFIG"
   exit 0
 fi
@@ -137,7 +141,7 @@ if [ "$connected" -ne 1 ]; then
   exit 1
 fi
 
-curl --cacert "$CA_BUNDLE" --fail --silent --show-error --max-time 15 \
-  -H 'Content-Type: application/json' --data-binary "@$WORK/request.json" \
-  "$API_URL/api/v1/gateways/enrollment/complete" >/dev/null
+busybox wget --ca-certificate="$CA_BUNDLE" -T 15 -O /dev/null \
+  --header='Content-Type: application/json' --post-file="$WORK/request.json" \
+  "$API_URL/api/v1/gateways/enrollment/complete"
 rm -f "$CONFIG"

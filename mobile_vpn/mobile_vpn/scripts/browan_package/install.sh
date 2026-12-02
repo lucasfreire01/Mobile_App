@@ -6,7 +6,7 @@ umask 077
 
 [ "$(id -u)" -eq 0 ] || { echo 'Root is required.' >&2; exit 1; }
 SOURCE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-for tool in curl jq busybox ssh-keygen awk grep mktemp; do
+for tool in busybox wget awk grep mktemp; do
   which "$tool" >/dev/null 2>&1 || { echo "Missing dependency: $tool" >&2; exit 1; }
 done
 busybox --list | grep -q '^base64$' || exit 1

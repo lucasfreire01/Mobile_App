@@ -55,12 +55,19 @@ def build_package(api_url: str, output: Path, ca_bundle: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--api-url", required=True)
-    parser.add_argument("--ca-bundle", type=Path, required=True)
+    parser.add_argument(
+        "--ca-bundle",
+        type=Path,
+        default=Path("/etc/ssl/certs/ca-certificates.crt"),
+        help="system CA bundle to embed as ca-bundle.pem",
+    )
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
+    api_url = os.environ.get("SAGANEXUS_BACKEND_URL")
+    if not api_url:
+        parser.error("SAGANEXUS_BACKEND_URL is required")
     try:
-        build_package(args.api_url, args.output, args.ca_bundle)
+        build_package(api_url, args.output, args.ca_bundle)
     except (OSError, ValueError, ssl.SSLError) as error:
         parser.exit(1, f"Package creation failed: {error}\n")
     print(f"Package created: {args.output}")
