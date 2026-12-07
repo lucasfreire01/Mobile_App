@@ -20,14 +20,15 @@ function Get-PhysicalEthernetAdapters {
 }
 
 function Configure-BridgeNetworking {
-  Set-Service -Name SharedAccess -StartupType Manual -ErrorAction SilentlyContinue
-  Start-Service -Name SharedAccess -ErrorAction SilentlyContinue
+  $ethernet = Get-PhysicalEthernetAdapters
   try {
     $internet = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Sort-Object RouteMetric, InterfaceMetric | ForEach-Object { Get-NetAdapter -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue } | Where-Object {
       $_ -and $_.Status -eq 'Up' -and "$($_.Name) $($_.InterfaceDescription)" -notmatch 'virtual|loopback|bluetooth|tailscale|zerotier|vpn|tunnel|docker|podman|wsl|hyper-v|vethernet|bridge|tap|wintun|wireguard|openvpn'
     } | Select-Object -First 1)
-    $ethernet = Get-PhysicalEthernetAdapters
     if ($internet.Count -ne 1 -or $ethernet.Count -ne 1 -or $internet[0].ifIndex -eq $ethernet[0].ifIndex) { throw 'Não foi possível identificar Wi-Fi com rota padrão e Ethernet conectada.' }
+    Set-Service -Name SharedAccess -StartupType Manual -ErrorAction Stop
+    Start-Service -Name SharedAccess -ErrorAction Stop
+    (Get-Service -Name SharedAccess -ErrorAction Stop).WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
     $internetGuid = ([guid]::Parse(([string](Get-NetAdapter -InterfaceIndex $internet[0].ifIndex).InterfaceGuid))).ToString('B').Trim('{}').ToLowerInvariant()
     $ethernetGuid = ([guid]::Parse(([string]$ethernet[0].InterfaceGuid))).ToString('B').Trim('{}').ToLowerInvariant()
     $icsScript = Join-Path $env:TEMP ('saganexus-ics-' + [guid]::NewGuid().ToString('N') + '.ps1')
@@ -37,8 +38,13 @@ function Configure-BridgeNetworking {
 `$props = @{}
 foreach (`$connection in @(`$share.EnumEveryConnection())) { `$p = `$share.NetConnectionProps(`$connection); `$props[`$p.Guid.ToString().Trim('{}').ToLowerInvariant()] = `$connection }
 if (-not `$props.ContainsKey('$internetGuid') -or -not `$props.ContainsKey('$ethernetGuid')) { throw 'Interfaces não disponíveis para ICS.' }
-`$share.INetSharingConfigurationForINetConnection.Invoke(`$props['$internetGuid']).EnableSharing(0)
-`$share.INetSharingConfigurationForINetConnection.Invoke(`$props['$ethernetGuid']).EnableSharing(1)
+`$public = `$share.INetSharingConfigurationForINetConnection.Invoke(`$props['$internetGuid'])
+`$private = `$share.INetSharingConfigurationForINetConnection.Invoke(`$props['$ethernetGuid'])
+if (-not `$public.SharingEnabled -or `$public.SharingConnectionType -ne 0) { `$public.EnableSharing(0) }
+if (-not `$private.SharingEnabled -or `$private.SharingConnectionType -ne 1) { `$private.EnableSharing(1) }
+`$public = `$share.INetSharingConfigurationForINetConnection.Invoke(`$props['$internetGuid'])
+`$private = `$share.INetSharingConfigurationForINetConnection.Invoke(`$props['$ethernetGuid'])
+if (-not `$public.SharingEnabled -or `$public.SharingConnectionType -ne 0 -or -not `$private.SharingEnabled -or `$private.SharingConnectionType -ne 1) { throw 'ICS não confirmou o compartilhamento nas duas interfaces.' }
 "@ | Set-Content -Path $icsScript -Encoding UTF8
     try {
       & $icsScript
@@ -51,7 +57,10 @@ if (-not `$props.ContainsKey('$internetGuid') -or -not `$props.ContainsKey('$eth
     }
     if (-not $ethernetAddress) { throw 'ICS não atribuiu um IPv4 válido à Ethernet.' }
     Write-Output "ICS configurado: $($internet[0].Name) -> $($ethernet[0].Name)"
-  } catch { Write-Warning "ICS não foi configurado: $($_.Exception.Message). A ponte continuará sendo instalada." }
+  } catch {
+    if ($ethernet.Count -gt 0) { throw }
+    Write-Warning "ICS não foi configurado: $($_.Exception.Message). A ponte continuará sendo instalada sem Ethernet."
+  }
   foreach ($rule in @(@{ Name = 'SagaNexus Gateway Discovery Beacon'; Ports = '8786'; Protocol = 'UDP' }, @{ Name = 'SagaNexus Gateway Bridge Discovery'; Ports = '8787'; Protocol = 'TCP' }, @{ Name = 'SagaNexus Gateway Bridge Pairing'; Ports = '8800-8863'; Protocol = 'TCP' })) {
     Remove-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Action Allow -Protocol $rule.Protocol -LocalPort $rule.Ports -Profile Private,Public | Out-Null

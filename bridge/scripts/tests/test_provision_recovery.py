@@ -1,6 +1,6 @@
 from pathlib import Path
 import subprocess,tempfile
-s=(Path(__file__).resolve().parents[1] / 'provision_gateway.sh').read_text()
+s=(Path(__file__).resolve().parents[3] / "backend/scripts/provision_gateway.sh").read_text()
 f=s[s.index('finish_provisioning() {'):s.index('# mkdir is also a lock:')]
 cases=[('success',0,0,0,False),('restart_failure',1,0,1,True),('management_unreachable',0,1,1,True),('rollback_failure',1,0,1,True)]
 for name,initial,ssh_failure,expected,rollback in cases:

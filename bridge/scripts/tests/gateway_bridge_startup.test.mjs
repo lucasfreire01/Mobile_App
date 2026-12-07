@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import http from 'node:http'
 import https from 'node:https'
 import net from 'node:net'
+import dgram from 'node:dgram'
 import os from 'node:os'
 import { syncBuiltinESMExports } from 'node:module'
 
@@ -37,7 +38,14 @@ test('actual bridge overlaps discovery and account-bound activation before servi
   let deviceProbeStarted
   const probeStarted = new Promise((resolve) => { deviceProbeStarted = resolve })
   let gatewayProbeCompleted = false
-  t.mock.method(os, 'networkInterfaces', () => ({}))
+  t.mock.method(os, 'networkInterfaces', () => ({ eth0: [{ address: '198.51.100.1', netmask: '255.255.255.0', family: 'IPv4', internal: false }] }))
+  t.mock.method(dgram, 'createSocket', () => {
+    const socket = new EventEmitter()
+    socket.bind = (_port, _host, callback) => callback()
+    socket.setBroadcast = () => {}
+    socket.close = () => {}
+    return socket
+  })
   t.mock.method(globalThis, 'setInterval', () => 0)
   t.mock.method(console, 'log', (message) => logs.push(message))
   t.mock.method(http, 'createServer', (callback) => {
@@ -151,7 +159,14 @@ test('failed startup and retry preserve discovery until a later retry authentica
     await new Promise((resolve) => setImmediate(resolve))
     attemptObserved = undefined
   }
-  t.mock.method(os, 'networkInterfaces', () => ({}))
+  t.mock.method(os, 'networkInterfaces', () => ({ eth0: [{ address: '198.51.100.1', netmask: '255.255.255.0', family: 'IPv4', internal: false }] }))
+  t.mock.method(dgram, 'createSocket', () => {
+    const socket = new EventEmitter()
+    socket.bind = (_port, _host, callback) => callback()
+    socket.setBroadcast = () => {}
+    socket.close = () => {}
+    return socket
+  })
   t.mock.method(globalThis, 'setInterval', (callback, milliseconds) => {
     intervals.set(milliseconds, callback)
     return 0

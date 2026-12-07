@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { updateGatewayEthernetConfValidator } from '../../app/validators/gateway_ethernet_config.ts'
+import { updateGatewayEthernetConfValidator } from '../../../backend/app/validators/gateway_ethernet_config.ts'
 
 const staticConfig = {
   mode: 'static',

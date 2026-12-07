@@ -16,6 +16,13 @@ test('Windows bridge scripts satisfy networking, firewall, DHCP and syntax invar
   assert.equal(install.includes('127\\. '), false, 'IPv4 loopback regex must not contain a stray space')
   assert.equal(install.includes("-Name 'Ethernet*'"), false, 'ICS Ethernet detection must not depend on localized adapter name')
   assert.match(install, /-Profile Private,Public/)
+  assert.match(install, /Start-Service -Name SharedAccess -ErrorAction Stop/)
+  assert.match(install, /WaitForStatus\('Running'/)
+  assert.match(install, /if \(-not \x60\$public.SharingEnabled.*EnableSharing\(0\)/)
+  assert.match(install, /if \(-not \x60\$private.SharingEnabled.*EnableSharing\(1\)/)
+  assert.match(install, /SharingConnectionType -ne 0 -or -not .*SharingEnabled.*SharingConnectionType -ne 1.*throw/)
+  assert.match(install, /if \(\$ethernet.Count -gt 0\) \{ throw \}/)
+
   assert.match(install, /SAGANEXUS_DHCP='1'/)
   assert.equal(install.match(/^\$command = /gm)?.length, 1, 'Scheduled task command must not be overwritten by a duplicate line')
   assert.match(install, /tailscale\|zerotier\|vpn\|tunnel/)

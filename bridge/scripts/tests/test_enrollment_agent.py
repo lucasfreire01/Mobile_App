@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 
-AGENT = Path(__file__).resolve().parents[1] / "gateway_enrollment_agent.sh"
+AGENT = Path(__file__).resolve().parents[3] / "backend/scripts/gateway_enrollment_agent.sh"
 INSTALLER = Path(__file__).resolve().parents[1] / "browan_package/install.sh"
 
 

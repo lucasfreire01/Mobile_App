@@ -56,29 +56,34 @@ case "$code" in *[!A-Za-z0-9_-]*|'') code='' ;; esac
 . /etc/saganexus/bootstrap.conf
 case "$API_URL" in https://[A-Za-z0-9.-]*|https://[A-Za-z0-9.-]*:[0-9]*) ;; *) error_page 'Backend URL is invalid.'; exit 0 ;; esac
 temp=$(mktemp /etc/saganexus/enrollment.XXXXXX)
-trap 'rm -f "$temp"' EXIT HUP INT TERM
-umask 077
 public_key_file=''
+trap 'rm -f "$temp"; if [ -n "$public_key_file" ]; then rm -f "$public_key_file"; fi' EXIT HUP INT TERM
+umask 077
 case "$body" in *'&sshPublicKeyBase64='*)
   public_key_base64=${body#*&sshPublicKeyBase64=}
+  public_key_base64=$(printf '%s' "$public_key_base64" | sed -e 's/%2[Bb]/+/g' -e 's/%2[Ff]/\//g' -e 's/%3[Dd]/=/g')
   case "$public_key_base64" in ''|*[!A-Za-z0-9+/=]*) error_page 'Invalid SSH public key.'; exit 0 ;; esac
   public_key_file=$(mktemp /etc/saganexus/ssh-key.XXXXXX)
   if ! printf '%s' "$public_key_base64" | busybox base64 -d > "$public_key_file" 2>/dev/null; then error_page 'Invalid SSH public key.'; exit 0; fi
-  key_line=$(tr -d '\r\n' < "$public_key_file")
+  key_line=$(cat "$public_key_file")
+  case "$key_line" in *"$(printf '\r')"*|*"
+"*) error_page 'Invalid SSH public key.'; exit 0 ;; esac
   case "$key_line" in ssh-ed25519\ *|ssh-rsa\ *) ;; *) error_page 'Invalid SSH public key.'; exit 0 ;; esac
   ;;
 esac
 printf "API_URL='%s'\nENROLLMENT_CODE='%s'\nCA_BUNDLE='%s'\n" "$API_URL" "$code" "$CA_BUNDLE" > "$temp"
 chmod 600 "$temp"
-mv "$temp" /etc/saganexus/enrollment.conf
-trap - EXIT HUP INT TERM
 if [ -n "$public_key_file" ]; then
   mkdir -p /root/.ssh
   chmod 700 /root/.ssh
-  cat "$public_key_file" >> /root/.ssh/authorized_keys
+  if ! grep -Fqx -- "$key_line" /root/.ssh/authorized_keys 2>/dev/null; then
+    printf '\n%s\n' "$key_line" >> /root/.ssh/authorized_keys
+  fi
   chmod 600 /root/.ssh/authorized_keys
   rm -f "$public_key_file"
 fi
+mv "$temp" /etc/saganexus/enrollment.conf
+trap - EXIT HUP INT TERM
 /usr/sbin/saganexus-enrollment-agent >/dev/null 2>&1 </dev/null &
 if [ "${HTTP_ACCEPT:-}" = application/json ]; then
   printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n{"accepted":true}\n'

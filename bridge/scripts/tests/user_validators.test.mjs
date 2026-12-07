@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { VineString } from '@vinejs/vine'
+import { VineString } from '../../../backend/node_modules/@vinejs/vine/build/index.js'
 
 // Account validators use Lucid's unique rule. Isolate the password rules from the database.
 VineString.macro('unique', function () {
@@ -8,7 +8,7 @@ VineString.macro('unique', function () {
 })
 
 const { loginValidator, createUserValidator, signupValidator } = await import(
-  '../../app/validators/user.ts'
+  '../../../backend/app/validators/user.ts'
 )
 
 const email = 'qa.user@example.test'

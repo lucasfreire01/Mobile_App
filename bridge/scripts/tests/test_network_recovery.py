@@ -4,7 +4,7 @@ import subprocess
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parents[1] / 'gateway_network_recovery.sh'
+SCRIPT = Path(__file__).resolve().parents[3] / "backend/scripts/gateway_network_recovery.sh"
 
 
 class NetworkRecoveryTests(unittest.TestCase):

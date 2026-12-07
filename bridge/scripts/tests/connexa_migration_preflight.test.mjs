@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtempSync, writeFileSync, chmodSync, symlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { readPrivate, validateEnvironments, validateGateway, inspectTarget, target } from '../connexa_migration_preflight.mjs';
+import { readPrivate, validateEnvironments, validateGateway, inspectTarget, target } from '../../../backend/scripts/connexa_migration_preflight.mjs';
 
 const prepared = { VPN_PROVIDER: 'cloudconnexa', CLOUDCONNEXA_BASE_URL: `https://${target.host}`,
   CLOUDCONNEXA_CLIENT_ID: 'test-client', CLOUDCONNEXA_CLIENT_SECRET: 'test-secret', CLOUDCONNEXA_ACCESS_GROUP_ID: target.group,

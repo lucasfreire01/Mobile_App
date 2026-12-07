@@ -1,0 +1,74 @@
+name: Windows bridge validation
+on:
+  workflow_dispatch:
+  push:
+    branches: [windows-bridge-exe]
+    paths:
+      - 'bridge/**'
+      - '.github/workflows/windows-bridge.yml'
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y busybox
+      - run: npm ci --no-audit --no-fund
+        working-directory: backend
+      - run: node --test bridge/scripts/tests/*.test.mjs
+      - run: python3 -m unittest discover -s bridge/scripts/tests -p 'test_*.py'
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          Get-ChildItem bridge/scripts -Filter *.ps1 | ForEach-Object {
+            $tokens = $null; $errors = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$tokens, [ref]$errors)
+            if ($errors) { throw ($errors | Out-String) }
+          }
+      - name: Build launcher
+        run: dotnet publish bridge/BridgeSelfExtractor/BridgeSelfExtractor/BridgeSelfExtractor.csproj -c Release -r win-x64 --self-contained true -o bridge/BridgeSelfExtractor/BridgeSelfExtractor/publish
+      - name: Package installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          & ./bridge/scripts/package_gateway_bridge_windows.ps1 -OutputPath "$pwd/dist/saganexus-gateway-bridge-windows-x64.exe"
+      - name: Verify payload
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.IO.Compression
+          $path = "$pwd/dist/saganexus-gateway-bridge-windows-x64.exe"
+          $bytes = [IO.File]::ReadAllBytes($path)
+          if ($bytes[0] -ne 77 -or $bytes[1] -ne 90) { throw 'Invalid PE header' }
+          $marker = [Text.Encoding]::ASCII.GetBytes("SAGANEXUS_BRIDGE_PAYLOAD_V1`n")
+          $offset = [Text.Encoding]::Latin1.GetString($bytes).LastIndexOf([Text.Encoding]::ASCII.GetString($marker))
+          if ($offset -lt 0) { throw 'Missing payload marker' }
+          $start = $offset + $marker.Length
+          $stream = [IO.MemoryStream]::new($bytes, $start, $bytes.Length - $start)
+          $archive = [IO.Compression.ZipArchive]::new($stream)
+          foreach ($name in @('node.exe','install.ps1','install.cmd','gateway_lan_bridge.ts','bridge_pairing_relay.ts','gateway_dhcp.ts')) {
+            if (-not $archive.GetEntry($name)) { throw "Missing $name" }
+          }
+          $archive.Dispose()
+          $stream.Dispose()
+          (Get-FileHash $path -Algorithm SHA256).Hash | Set-Content dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-bridge-unsigned-test-build
+          path: dist/
+          if-no-files-found: error

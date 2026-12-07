@@ -1,10 +1,10 @@
 import { execFile } from 'node:child_process'
 import https from 'node:https'
-import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
+import { appendFile, chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isIPv4 } from 'node:net'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 
 type Device = { ip: string; mac: string }
 type PublicSession = { sessionId: string; expiresAt: number }
@@ -139,6 +139,36 @@ function scannedGatewayKeys(scanned: string) {
   ]
 }
 
+/** Reject changed known hosts and revoked keys; allow first-use only for unknown hosts. */
+export function selectGatewayKeys(ip: string, scanned: string, known: string) {
+  const candidates = scannedGatewayKeys(scanned)
+  const revoked = new Set<string>()
+  let knownIp = false
+  const pinned = new Set<string>()
+  for (const line of known.split('\n')) {
+    const parts = line.trim().split(/\s+/)
+    if (parts[0] === '@revoked' && parts.length >= 4) revoked.add(parts[2] + ' ' + parts[3])
+    if (parts.length < 3 || /^[#@]/.test(parts[0])) continue
+    const matches = parts[0].split(',').some((host) => {
+      if (host === ip || host === '[' + ip + ']:22') return true
+      const fields = host.split('|')
+      return fields.length === 4 && fields[1] === '1' &&
+        createHmac('sha1', Buffer.from(fields[2], 'base64')).update(ip).digest('base64') === fields[3]
+    })
+    if (matches) {
+      knownIp = true
+      pinned.add(parts[1] + ' ' + parts[2])
+    }
+  }
+  const safe = candidates.filter((key) => !revoked.has(key))
+  const keys = knownIp ? safe.filter((key) => pinned.has(key)) : trustedGatewayKeys(scanned, known)
+  if (keys.length) return { keys, firstUse: false }
+  if (knownIp || candidates.some((key) => revoked.has(key)))
+    throw new Error('Chave SSH do gateway alterada ou revogada.')
+  if (!safe.length) throw new Error('Não foi possível obter a chave SSH deste gateway.')
+  return { keys: safe, firstUse: true }
+}
+
 /** Never put the enrollment code in arguments, files, URLs, or diagnostics. */
 export async function submitTrustedGateway(device: Device, enrollmentCode: string) {
   if (
@@ -153,17 +183,14 @@ export async function submitTrustedGateway(device: Device, enrollmentCode: strin
     await command('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', privateKey])
     const publicKey = (await readFile(`${privateKey}.pub`, 'utf8')).trim()
     const publicKeyBase64 = Buffer.from(publicKey, 'utf8').toString('base64')
-    await enrollWithGateway(device.ip, enrollmentCode, publicKeyBase64)
     const knownHostsPath = join(homedir(), '.ssh', 'known_hosts')
-    const known = await readFile(knownHostsPath, 'utf8').catch(() => '')
+    const known = await readFile(knownHostsPath, 'utf8').catch((error) => {
+      if (error.code === 'ENOENT') return ''
+      throw error
+    })
     const scanned = await command('ssh-keyscan', ['-T', '3', '-t', 'ed25519,rsa', device.ip])
-    let keys = trustedGatewayKeys(scanned, known)
-    if (!keys.length) {
-      keys = scannedGatewayKeys(scanned)
-      if (!keys.length) throw new Error('Não foi possível obter a chave SSH deste gateway.')
-      await mkdir(join(homedir(), '.ssh'), { recursive: true })
-      await writeFile(knownHostsPath, `${known}${known && !known.endsWith('\n') ? '\n' : ''}${keys.map((key) => `${device.ip} ${key}`).join('\n')}\n`, { mode: 0o600 })
-    }
+    const { keys, firstUse } = selectGatewayKeys(device.ip, scanned, known)
+    await enrollWithGateway(device.ip, enrollmentCode, publicKeyBase64)
     const hosts = join(directory, 'known_hosts')
     await writeFile(hosts, keys.map((key) => `${device.ip} ${key}\n`).join(''), { mode: 0o600 })
     const script = buildSshMacVerificationScript()
@@ -172,6 +199,8 @@ export async function submitTrustedGateway(device: Device, enrollmentCode: strin
       [
         '-o',
         'BatchMode=yes',
+        '-o',
+        'IdentitiesOnly=yes',
         '-i',
         privateKey,
         '-o',
@@ -190,6 +219,10 @@ export async function submitTrustedGateway(device: Device, enrollmentCode: strin
     )
     if (!output.includes('SSH_KEY_OK'))
       throw new Error('O gateway não confirmou o acesso SSH após o pareamento.')
+    if (firstUse) {
+      await mkdir(join(homedir(), '.ssh'), { recursive: true, mode: 0o700 })
+      await appendFile(knownHostsPath, '\n' + keys.map((key) => device.ip + ' ' + key).join('\n') + '\n', { mode: 0o600 })
+    }
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

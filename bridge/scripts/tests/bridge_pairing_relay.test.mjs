@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHmac } from 'node:crypto'
 import { test } from 'node:test'
 import { mkdtemp, readFile, writeFile, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,7 @@ import {
   prepareBridgeInstallation,
   redactEnrollmentSecret,
   trustedGatewayKeys,
+  selectGatewayKeys,
 } from '../bridge_pairing_relay.ts'
 
 const device = { ip: '10.43.0.126', mac: '00:16:16:2b:c7:26' }
@@ -228,4 +230,72 @@ test('pairing failure diagnostics keep HTTP details and never leak enrollment co
   await relay.tick([device])
   assert.ok(warnings.some((line) => line.includes('Enrollment is already in progress.')))
   assert.equal(warnings.some((line) => line.includes(enrollmentCode)), false)
+})
+
+test('both CGI variants install real encoded SSH keys without duplicate or injected lines', async () => {
+  for (const variant of ['enroll.cgi', 'enroll.cgi.compat']) {
+    const directory = await mkdtemp(join(tmpdir(), 'saganexus-real-key-'))
+    try {
+      const conf = join(directory, 'etc/saganexus')
+      const ssh = join(directory, 'root/.ssh')
+      await mkdir(conf, { recursive: true })
+      await mkdir(ssh, { recursive: true })
+      await writeFile(join(conf, 'bootstrap.conf'), "API_URL='https://backend.example'\nCA_BUNDLE='/unused'\n")
+      const path = join(directory, 'cgi')
+      const source = await readFile(new URL('../browan_package/' + variant, import.meta.url), 'utf8')
+      await writeFile(path, source.replaceAll('/etc/saganexus/', conf + '/').replaceAll('/root/.ssh', ssh).replace('/usr/sbin/saganexus-enrollment-agent', '/bin/true'))
+      const authorized = join(ssh, 'authorized_keys')
+      await writeFile(authorized, '# existing entry')
+      const submit = async (key) => {
+        await rm(join(conf, 'enrollment.conf'), { force: true })
+        const body = new URLSearchParams({ code: enrollmentCode, sshPublicKeyBase64: Buffer.from(key).toString('base64') }).toString()
+        const result = spawnSync('sh', [path], { input: body, encoding: 'utf8', env: { ...process.env, REQUEST_METHOD: 'POST', HTTPS: 'on', HTTP_HOST: 'localhost', HTTP_ACCEPT: 'application/json', CONTENT_LENGTH: String(body.length), QUERY_STRING: '', HTTP_ORIGIN: '' } })
+        assert.equal(result.status, 0, result.stderr)
+        return result.stdout
+      }
+      for (const kind of ['ed25519', 'rsa']) {
+        const keyPath = join(directory, kind)
+        const generated = spawnSync('ssh-keygen', ['-q', '-t', kind, '-N', '', '-f', keyPath], { encoding: 'utf8' })
+        assert.equal(generated.status, 0, generated.stderr)
+        const key = (await readFile(keyPath + '.pub', 'utf8')).trim()
+        assert.match(await submit(key), /"accepted":true/)
+        assert.match(await submit(key), /"accepted":true/)
+        const before = await readFile(authorized, 'utf8')
+        assert.equal(before.split('\n').filter(line => line === key).length, 1)
+        assert.match(await submit(key + '\n' + key), /"accepted":false/)
+        assert.equal(await readFile(authorized, 'utf8'), before)
+      }
+    } finally { await rm(directory, { recursive: true, force: true }) }
+  }
+})
+
+test('first use accepts scanned keys only for unknown addresses', () => {
+  assert.deepEqual(selectGatewayKeys(device.ip, device.ip + ' ssh-ed25519 AAAA', ''), { keys: ['ssh-ed25519 AAAA'], firstUse: true })
+})
+test('changed known address rejects even a key trusted at another address', () => {
+  assert.throws(() => selectGatewayKeys(device.ip, device.ip + ' ssh-ed25519 BBBB', device.ip + ' ssh-ed25519 AAAA\nold ssh-ed25519 BBBB'), /alterada/)
+})
+test('revoked key cannot fall back to first-use trust', () => {
+  assert.throws(() => selectGatewayKeys(device.ip, device.ip + ' ssh-ed25519 AAAA', '@revoked old ssh-ed25519 AAAA'), /revogada/)
+})
+test('hashed known address pins the original key', () => {
+  const salt = Buffer.alloc(20, 7)
+  const host = '|1|' + salt.toString('base64') + '|' + createHmac('sha1', salt).update(device.ip).digest('base64')
+  const known = host + ' ssh-ed25519 AAAA'
+  assert.throws(() => selectGatewayKeys(device.ip, device.ip + ' ssh-ed25519 BBBB', known), /alterada/)
+  assert.deepEqual(selectGatewayKeys(device.ip, device.ip + ' ssh-ed25519 AAAA', known), { keys: ['ssh-ed25519 AAAA'], firstUse: false })
+})
+test('known key can follow a gateway to a new address without trusting other scanned keys', () => {
+  assert.deepEqual(selectGatewayKeys(device.ip, device.ip + ' ssh-ed25519 AAAA\n' + device.ip + ' ssh-rsa BBBB', 'old ssh-ed25519 AAAA'), { keys: ['ssh-ed25519 AAAA'], firstUse: false })
+})
+test('empty key scan fails closed', () => {
+  assert.throws(() => selectGatewayKeys(device.ip, '# no keys', ''), /obter a chave/)
+})
+test('SSH enrollment checks host selection before POST and persists trust after verification', async () => {
+  const source = await readFile(new URL('../bridge_pairing_relay.ts', import.meta.url), 'utf8')
+  const body = source.slice(source.indexOf('export async function submitTrustedGateway'), source.indexOf('function backendApi'))
+  assert.ok(body.indexOf('selectGatewayKeys(') < body.indexOf('await enrollWithGateway('))
+  assert.ok(body.indexOf("if (!output.includes('SSH_KEY_OK'))") < body.indexOf('await appendFile('))
+  assert.match(body, /IdentitiesOnly=yes/)
+  assert.match(body, /StrictHostKeyChecking=yes/)
 })

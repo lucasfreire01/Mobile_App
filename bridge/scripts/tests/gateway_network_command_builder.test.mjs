@@ -3,7 +3,7 @@ import test from 'node:test'
 import {
   buildDhcpFallbackCommand,
   buildStaticEthernetCommand,
-} from '../../app/services/gateway_network_command_builder.ts'
+} from '../../../backend/app/services/gateway_network_command_builder.ts'
 
 const settings = {
   ipAddress: '192.0.2.10',

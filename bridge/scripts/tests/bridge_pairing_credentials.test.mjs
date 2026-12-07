@@ -4,7 +4,7 @@ import {
   createBridgePairingCredentials,
   verifyBridgePairingCode,
   verifyBridgePairingToken,
-} from '../../app/services/bridge_pairing_credentials.ts'
+} from '../../../backend/app/services/bridge_pairing_credentials.ts'
 
 test('stores hashes and keeps PC confirmation separate from its relay token', () => {
   const { session, confirmationCode, bridgeToken } = createBridgePairingCredentials(1000)
