@@ -104,7 +104,7 @@ test('real CGI reports JSON acceptance and explicit errors without echoing the c
   try {
     await mkdir(join(directory, 'etc/saganexus'), { recursive: true })
     await writeFile(join(directory, 'etc/saganexus/bootstrap.conf'), "API_URL='https://backend.example'\nCA_BUNDLE='/unused'\n")
-    const source = await readFile(new URL('../browan_package/enroll.cgi', import.meta.url), 'utf8')
+    const source = await readFile(new URL('../../../backend/scripts/browan_package/enroll.cgi', import.meta.url), 'utf8')
     const script = source.replaceAll('/etc/saganexus/', `${directory}/etc/saganexus/`).replace('/usr/sbin/saganexus-enrollment-agent', '/bin/true')
     const path = join(directory, 'enroll.cgi')
     await writeFile(path, script)
@@ -245,7 +245,7 @@ test('both CGI variants install real encoded SSH keys without duplicate or injec
       await mkdir(ssh, { recursive: true })
       await writeFile(join(conf, 'bootstrap.conf'), "API_URL='https://backend.example'\nCA_BUNDLE='/unused'\n")
       const path = join(directory, 'cgi')
-      const source = await readFile(new URL('../browan_package/' + variant, import.meta.url), 'utf8')
+      const source = await readFile(new URL('../../../backend/scripts/browan_package/' + variant, import.meta.url), 'utf8')
       await writeFile(path, source.replaceAll('/etc/saganexus/', conf + '/').replaceAll('/root/.ssh', ssh).replace('/usr/sbin/saganexus-enrollment-agent', '/bin/true'))
       const authorized = join(ssh, 'authorized_keys')
       await writeFile(authorized, '# existing entry')
