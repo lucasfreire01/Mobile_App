@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import { readFile } from 'node:fs/promises'
+import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+const installPath = fileURLToPath(new URL('../install_gateway_bridge_windows.ps1', import.meta.url))
+const startPath = fileURLToPath(new URL('../start_gateway_bridge_windows.ps1', import.meta.url))
+const packagePath = fileURLToPath(new URL('../package_gateway_bridge_windows.ps1', import.meta.url))
+
+test('Windows bridge scripts satisfy networking, firewall, DHCP and syntax invariants', async () => {
+  const install = await readFile(installPath, 'utf8')
+  const start = await readFile(startPath, 'utf8')
+
+  assert.equal(install.includes('$icsProcess'), false, 'ICS must not check an unassigned $icsProcess variable')
+  assert.equal(install.includes('127\\. '), false, 'IPv4 loopback regex must not contain a stray space')
+  assert.equal(install.includes("-Name 'Ethernet*'"), false, 'ICS Ethernet detection must not depend on localized adapter name')
+  assert.match(install, /-Profile Private,Public/)
+  assert.match(install, /SAGANEXUS_DHCP='1'/)
+  assert.equal(install.match(/^\$command = /gm)?.length, 1, 'Scheduled task command must not be overwritten by a duplicate line')
+  assert.match(install, /tailscale\|zerotier\|vpn\|tunnel/)
+  assert.match(start, /tailscale\|zerotier\|vpn\|tunnel/)
+  assert.match(start, /\^\(127\\\.|169\\\.254\\\.\)/)
+
+  if (process.platform === 'win32') {
+    const check = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-Command',
+        `$errors = $null; foreach ($f in @('${installPath}','${startPath}','${packagePath}')) { [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$null, [ref]$errors); if ($errors.Count) { $errors | ForEach-Object { Write-Error $_ }; exit 1 } }`,
+      ],
+      { encoding: 'utf8' }
+    )
+    assert.equal(check.status, 0, check.stderr || check.stdout)
+  }
+})

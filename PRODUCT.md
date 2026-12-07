@@ -20,7 +20,7 @@ Essa promessa descreve o objetivo do produto; não comprova disponibilidade mund
 
 ## Operating Context
 
-Este documento cobre apenas o aplicativo em `mobile_vpn_app/`. O backend em `mobile_vpn/` é uma integração existente e fica fora do escopo de alterações deste trabalho.
+Este documento cobre apenas o aplicativo em `app/`. O backend em `backend/` é uma integração existente e fica fora do escopo de alterações deste trabalho.
 
 As tratativas de segurança do backend serão retomadas posteriormente, aproveitando o trabalho já realizado. Esta definição não atesta que esse trabalho esteja concluído ou validado.
 
@@ -39,13 +39,13 @@ O código atual apresenta autenticação, listagem e detalhes de gateways, confi
 
 Manter o nome SagaNexus e a logo oficial existente. A liberdade estética não autoriza substituir ou redesenhar a logo.
 
-Os arquivos oficiais e seus derivados estão em `mobile_vpn_app/assets/branding/`. A origem e o preparo dos arquivos estão documentados no README dessa pasta.
+Os arquivos oficiais e seus derivados estão em `app/assets/branding/`. A origem e o preparo dos arquivos estão documentados no README dessa pasta.
 
 ## Evidence on Hand
 
-- Aplicativo existente em `mobile_vpn_app/`, desenvolvido com Expo e React Native, com rotas em `mobile_vpn_app/src/app/`.
-- Configuração de Android e iOS em `mobile_vpn_app/app.json`.
-- Logo original e derivados: `mobile_vpn_app/assets/branding/saganexus-original.png`, `saganexus-logo.png` e `saganexus-symbol.png`.
+- Aplicativo existente em `app/`, desenvolvido com Expo e React Native, com rotas em `app/src/app/`.
+- Configuração de Android e iOS em `app/app.json`.
+- Logo original e derivados: `app/assets/branding/saganexus-original.png`, `saganexus-logo.png` e `saganexus-symbol.png`.
 - Público interno, modelos de gateway, plataformas, objetivo, limite de escopo e preservação da logo confirmados pelo responsável pelo projeto.
 
 Não foram fornecidas métricas de disponibilidade, desempenho ou cobertura geográfica comprovada. Não inventar essas evidências.

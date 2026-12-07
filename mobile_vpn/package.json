@@ -1,8 +1,0 @@
-{
-  "name": "saganexus-workspace",
-  "private": true,
-  "type": "module",
-  "scripts": {
-    "typecheck": "tsc --noEmit"
-  }
-}

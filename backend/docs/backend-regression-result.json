@@ -1,0 +1,9 @@
+{
+  "startedAt": "2026-12-03T16:18:07.162Z",
+  "database": "saganexus_test_2d19ba4ecefe3d1f964f2543",
+  "testRoleSuperuser": false,
+  "credentialsPersisted": false,
+  "operationalDatabaseUsedForTests": false,
+  "errorCode": "ECONNREFUSED",
+  "finishedAt": "2026-12-03T16:18:07.173Z"
+}
