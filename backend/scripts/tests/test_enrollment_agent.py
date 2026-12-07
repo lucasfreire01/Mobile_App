@@ -24,7 +24,8 @@ class EnrollmentAgentTests(unittest.TestCase):
         for forbidden in ("curl", "jq", "ssh-keygen"):
             self.assertNotIn(forbidden, self.agent)
             self.assertNotIn(forbidden, self.installer)
-        self.assertIn("busybox wget --ca-certificate=", self.agent)
+        self.assertIn("wget --ca-certificate=", self.agent)
+        self.assertNotIn("busybox wget", self.agent)
         self.assertIn("openssl dgst -sha256 -binary", self.agent)
         self.assertIn("busybox --list", self.installer)
 

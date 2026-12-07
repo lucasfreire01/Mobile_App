@@ -24,6 +24,7 @@ function fixture({ missing = false, failSubmit = false, failReceipt = false } = 
   const submitted = []
   const events = []
   let receipts = 0
+  let sessions = 0
   const relay = new BridgePairingRelay('https://backend.example/api/v1', {
     identity: { bridgeId: sessionId, token: 'P'.repeat(43) },
     onEvent: (event) => events.push(event),
@@ -37,7 +38,8 @@ function fixture({ missing = false, failSubmit = false, failReceipt = false } = 
       if (url.endsWith('/gateway-bridge-sessions')) {
         assert.equal(options.headers.Authorization, `Bearer ${'P'.repeat(43)}`)
         assert.equal(JSON.parse(options.body).bridgeId, sessionId)
-        return Response.json({ sessionId, expiresAt: Date.now() + 60_000, bridgeToken })
+        sessions++
+        return Response.json({ sessionId: sessions === 1 ? sessionId : '12345678-1234-1234-1234-123456789abd', expiresAt: Date.now() + 60_000, bridgeToken })
       }
       assert.equal(options.headers.Authorization, `Bearer ${bridgeToken}`)
       if (url.endsWith('/poll')) return Response.json({ status: 'approved', gatewayMac: missing ? '00:11:22:33:44:55' : device.mac, enrollmentCode })
@@ -63,7 +65,8 @@ test('discovery exposes only public session metadata and delivers to the selecte
   await f.relay.tick([device])
   assert.deepEqual(f.submitted, [{ target: device, code: enrollmentCode }])
   assert.deepEqual(f.events, ['submitted'])
-  assert.equal(f.calls.at(-1).options.body, JSON.stringify({ outcome: 'submitted' }))
+  assert.equal(f.calls.find(call => call.url.endsWith('/result')).options.body, JSON.stringify({ outcome: 'submitted' }))
+  assert.notEqual(f.relay.publicSession().sessionId, sessionId)
 })
 
 test('retries a lost receipt without submitting the code to the device again', async () => {

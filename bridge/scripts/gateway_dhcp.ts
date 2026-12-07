@@ -1,8 +1,11 @@
 import dgram from 'node:dgram'
+import { isIPv4 } from 'node:net'
 
 const server = dgram.createSocket('udp4')
 const gatewayIp = process.env.SAGANEXUS_DHCP_IP ?? '192.168.250.2'
 const serverIp = process.env.SAGANEXUS_DHCP_SERVER ?? '192.168.250.1'
+const dnsServers = (process.env.SAGANEXUS_DHCP_DNS ?? '1.1.1.1,8.8.8.8').split(',').map(s => s.trim())
+if (dnsServers.length < 1 || dnsServers.length > 4 || !dnsServers.every(isIPv4)) throw new Error('Invalid DHCP DNS configuration')
 const mask = Buffer.from([255, 255, 255, 0])
 
 function ip(value: string) {
@@ -37,7 +40,7 @@ server.on('message', (request, remote) => {
     option(51, Buffer.from([0, 0, 0, 300])),
     option(1, mask),
     option(3, ip(serverIp)),
-    option(6, ip(serverIp)),
+    option(6, Buffer.concat(dnsServers.map(ip))),
   ]) { item.copy(response, cursor); cursor += item.length }
   response[cursor] = 255
   const destination = remote.address === '0.0.0.0' ? '255.255.255.255' : remote.address

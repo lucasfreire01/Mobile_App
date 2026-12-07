@@ -372,7 +372,10 @@ export class BridgePairingRelay {
       },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
-    if (!response.ok) throw new Error('Backend de pareamento indisponível.')
+    if (!response.ok) {
+      if (response.status === 404 && path.endsWith('/poll') && !this.receipt) this.session = undefined
+      throw new Error('Backend de pareamento HTTP ' + response.status)
+    }
     return (await response.json()) as Record<string, unknown>
   }
 
@@ -415,6 +418,12 @@ export class BridgePairingRelay {
           undefined,
           session.bridgeToken
         )
+        if (delivery.status === 'submitted' || delivery.status === 'failed') {
+          this.session = undefined
+          this.busy = false
+          await this.tick(devices)
+          return
+        }
         if (delivery.status !== 'approved') return
         const device = devices.find(
           (item) => item.mac.toLowerCase() === String(delivery.gatewayMac).toLowerCase()
@@ -449,7 +458,7 @@ export class BridgePairingRelay {
         session.bridgeToken
       )
       this.receipt = undefined
-      if (receipt === 'failed') {
+      if (receipt === 'failed' || receipt === 'submitted') {
         this.session = undefined
         // Renew within this tick: discovery must not wait for the next 4s poll.
         this.busy = false

@@ -38,7 +38,7 @@ ssh_key_data=$(awk 'NF >= 2 { print $2; exit }' "$HOST_KEY")
 ssh_fingerprint=SHA256:$(printf '%s' "$ssh_key_data" | busybox base64 -d 2>/dev/null | openssl dgst -sha256 -binary | busybox base64 | tr -d '=\n')
 printf '%s\n' "$ssh_fingerprint" | grep -Eq '^SHA256:[A-Za-z0-9+/]{43}$' || exit 1
 printf '{"code":"%s","sshHostKeyFingerprint":"%s"}' "$ENROLLMENT_CODE" "$ssh_fingerprint" > "$WORK/request.json"
-if ! busybox wget --ca-certificate="$CA_BUNDLE" -T 30 -O "$WORK/response.json" \
+if ! wget --ca-certificate="$CA_BUNDLE" -T 30 -O "$WORK/response.json" \
   --header='Content-Type: application/json' \
   --post-file="$WORK/request.json" \
   "$API_URL/api/v1/gateways/enrollment/claim"; then
@@ -80,7 +80,7 @@ if [ -f "$OPENVPN_CONFIG" ]; then cp -p "$OPENVPN_CONFIG" "$WORK/previous-client
 if [ -f "$MGMT_SCRIPT" ]; then cp -p "$MGMT_SCRIPT" "$WORK/previous-mgmtip"; fi
 
 if [ -f "$OPENVPN_CONFIG" ] && [ "$(cat "$WORK/client.conf")" = "$(cat "$OPENVPN_CONFIG")" ] && ifconfig tun0 2>/dev/null | grep -q 'inet addr:'; then
-  busybox wget --ca-certificate="$CA_BUNDLE" -T 15 -O /dev/null \
+  wget --ca-certificate="$CA_BUNDLE" -T 15 -O /dev/null \
     --header='Content-Type: application/json' --post-file="$WORK/request.json" \
     "$API_URL/api/v1/gateways/enrollment/complete"
   rm -f "$CONFIG"
@@ -141,7 +141,7 @@ if [ "$connected" -ne 1 ]; then
   exit 1
 fi
 
-busybox wget --ca-certificate="$CA_BUNDLE" -T 15 -O /dev/null \
+wget --ca-certificate="$CA_BUNDLE" -T 15 -O /dev/null \
   --header='Content-Type: application/json' --post-file="$WORK/request.json" \
   "$API_URL/api/v1/gateways/enrollment/complete"
 rm -f "$CONFIG"

@@ -112,7 +112,7 @@ function selectedEthernetName() {
 const ethernetName = process.env.SAGANEXUS_ETHERNET_INTERFACE ||
   (suppliedAddresses.length === 2 ? selectedEthernetName() : undefined)
 if (process.env.SAGANEXUS_DHCP === '1') {
-  process.env.SAGANEXUS_DHCP_BIND ||= ethernet ?? ''
+  process.env.SAGANEXUS_DHCP_BIND ||= ethernet ?? '0.0.0.0'
   await import('./gateway_dhcp.ts')
 }
 const MAX_HOSTS_PER_NETWORK = 4096
@@ -258,7 +258,14 @@ function identity(ip: string): Promise<Record<string, unknown> | null> {
     request.on('error', () => resolve(null))
   })
 }
+const probing = new Set<string>()
+const missed = new Map<string, number>()
 let activeScan: Promise<void> | undefined
+let activeFastScan: Promise<void> | undefined
+export function fastScan() {
+  if (!activeFastScan) activeFastScan = runScan(true).finally(() => { activeFastScan = undefined })
+  return activeFastScan
+}
 export async function scan() {
   if (activeScan) return activeScan
   activeScan = runScan().finally(() => {
@@ -266,7 +273,7 @@ export async function scan() {
   })
   return activeScan
 }
-async function runScan() {
+async function runScan(priorityOnly = false) {
   const currentInterfaces = readInterfaces()
   const currentBind = currentInterfaces.find((item) => item.address === bind)
   if (currentBind) bindNetmask = currentBind.netmask
@@ -289,8 +296,9 @@ async function runScan() {
   })
   const queue = [
     ...(process.env.SAGANEXUS_DHCP_IP ? [process.env.SAGANEXUS_DHCP_IP] : []),
+    ...devices.keys(),
     ...announcedGateways.keys(),
-    ...networks.flatMap(({ network, hostCount }) =>
+    ...(priorityOnly ? [] : networks.flatMap(({ network, hostCount }) =>
       Array.from({ length: hostCount }, (_, offset) => {
         const value = network.reduce(
           (result, octet, index) => result + (octet << (24 - index * 8)),
@@ -298,31 +306,50 @@ async function runScan() {
         )
         return [24, 16, 8, 0].map((shift) => (value >>> shift) & 255).join('.')
       })
-    ),
+    )),
   ].filter(
     (ip, index, ips) =>
-      ip !== ethernetInterface[0]?.address && index < MAX_CANDIDATES && ips.indexOf(ip) === index
+      net.isIPv4(ip) && ip !== bind && !currentInterfaces.some(item => item.address === ip) &&
+      index < MAX_CANDIDATES && ips.indexOf(ip) === index
   )
-  const seen = new Set<string>()
+  function recordFailure(ip: string) {
+    if (!devices.has(ip)) return
+    const count = (missed.get(ip) ?? 0) + 1
+    missed.set(ip, count)
+    if (!priorityOnly || count >= 3) {
+      devices.delete(ip)
+      tunnels.get(ip)?.close()
+      tunnels.delete(ip)
+      allocatedPorts.delete(ip)
+      missed.delete(ip)
+    }
+  }
   await Promise.all(
     Array.from({ length: 16 }, async () => {
       for (let ip = queue.shift(); ip; ip = queue.shift()) {
+        if (probing.has(ip)) continue
+        probing.add(ip)
+        try {
         const data = await identity(ip)
         if (
           !data ||
           typeof data.model !== 'string' ||
           typeof data.mac !== 'string' ||
           !/^(?:[0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(data.mac)
-        )
+        ) {
+          recordFailure(ip)
           continue
+        }
         const announcement = announcedGateways.get(ip)
         if (
           announcement &&
           (data.mac.toLowerCase() !== announcement.mac ||
             (announcement.serial && data.serial !== announcement.serial))
-        )
+        ) {
+          recordFailure(ip)
           continue
-        seen.add(ip)
+        }
+        missed.delete(ip)
         if (!tunnels.has(ip)) {
           if (tunnels.size >= 64) continue
           const usedPorts = new Set(allocatedPorts.values())
@@ -363,16 +390,10 @@ async function runScan() {
             port,
           })
         }
+        } finally { probing.delete(ip) }
       }
     })
   )
-  for (const ip of devices.keys())
-    if (!seen.has(ip)) {
-      devices.delete(ip)
-      tunnels.get(ip)?.close()
-      tunnels.delete(ip)
-      allocatedPorts.delete(ip)
-    }
   console.log(`Discovery: ${devices.size} gateway(s)`)
 }
 // Open discovery HTTP :8787 immediately so the app finds the PC while gateways are scanned.
@@ -422,6 +443,9 @@ discoveryServer.on?.('error', (error: Error) => {
 discoveryServer.listen(8787, bind)
 console.log(`Bridge listening at ${bind}:8787`)
 setInterval(() => void updatePairing(), 4000)
+setInterval(() => {
+  void fastScan().then(() => updatePairing()).catch(() => {})
+}, 2000)
 await scan()
 await updatePairing(await initialInstallation)
 const timer = setInterval(() => {
