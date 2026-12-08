@@ -15,6 +15,7 @@ import WorkerHeartbeatService, {
 test.group('Health API', (group) => {
   group.each.setup(async () => {
     await limiter.clear()
+    await db.from('saganexus_shared_cache').where('key', 'health:queue').delete()
     await GatewaySecurityAlert.query().delete()
     await GatewayNetworkOperation.query().delete()
     await Gateway.query().delete()

@@ -89,7 +89,7 @@ $ethernetIp = if ($ethernetInterface) { (Get-NetIPAddress -InterfaceIndex $ether
   Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } |
   Select-Object -First 1).IPAddress } else { $null }
 if ($ethernetInterface -and -not $ethernetIp) { throw "A interface Ethernet '$($ethernetInterface.Name)' está ativa, mas não possui IPv4." }
-$files = @('node.exe', 'gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts')
+$files = @('node.exe', 'gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts')
 foreach ($command in @('ssh.exe', 'ssh-keyscan.exe')) { if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "OpenSSH obrigatório não encontrado: $command" } }
 foreach ($file in $files) { if (-not (Test-Path (Join-Path $source $file) -PathType Leaf)) { throw "Pacote incompleto: $file" } }
 
@@ -114,6 +114,9 @@ $bridge = Join-Path $installDir 'gateway_lan_bridge.ts'
 Copy-Item (Join-Path $source 'node.exe') $node -Force
 Copy-Item (Join-Path $source 'gateway_lan_bridge.ts') $bridge -Force
 Copy-Item (Join-Path $source 'bridge_pairing_relay.ts') (Join-Path $installDir 'bridge_pairing_relay.ts') -Force
+Copy-Item (Join-Path $source 'bridge_network_interfaces.ts') (Join-Path $installDir 'bridge_network_interfaces.ts') -Force
+Copy-Item (Join-Path $source 'bridge_gateway_discovery.ts') (Join-Path $installDir 'bridge_gateway_discovery.ts') -Force
+Copy-Item (Join-Path $source 'bridge_tcp_tunnels.ts') (Join-Path $installDir 'bridge_tcp_tunnels.ts') -Force
 Copy-Item (Join-Path $source 'gateway_dhcp.ts') (Join-Path $installDir 'gateway_dhcp.ts') -Force
 
 & $node --version 2>&1 | Add-Content -Path $installLog

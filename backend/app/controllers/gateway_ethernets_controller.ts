@@ -2,23 +2,8 @@ import Gateway from '#models/gateway'
 import GatewayEthernetConfig from '#models/gateway_ethernet_config'
 import { updateGatewayEthernetConfValidator } from '#validators/gateway_ethernet_config'
 import type { HttpContext } from '@adonisjs/core/http'
-import GatewaySshService from '#services/gateway_ssh_service'
-import GatewayNetworkOperation from '#models/gateway_network_operation'
-import { DateTime } from 'luxon'
-import { ensureAllowedSshAddress } from '#services/gateway_ssh_address_policy'
-import GatewayAdvisoryLockService from '#services/gateway_advisory_lock_service'
-
-const ACTIVE_OPERATION_INDEX = 'gateway_network_operations_one_active_per_gateway'
-
-function isActiveOperationConflict(error: unknown) {
-  if (typeof error !== 'object' || error === null) {
-    return false
-  }
-
-  const databaseError = error as { code?: unknown; constraint?: unknown }
-
-  return databaseError.code === '23505' && databaseError.constraint === ACTIVE_OPERATION_INDEX
-}
+import GatewayEthernetService from '#services/gateway_ethernet_service'
+import GatewayNetworkOperationQueueService from '#services/gateway_network_operation_quere_service'
 
 export default class GatewayEthernetsController {
   async index({ params, response }: HttpContext) {
@@ -31,18 +16,10 @@ export default class GatewayEthernetsController {
   async store({ params, request, response }: HttpContext) {
     const gateway = await Gateway.findOrFail(params.gateway_id)
     const payload = await request.validateUsing(updateGatewayEthernetConfValidator)
-    const existingConfig = await GatewayEthernetConfig.query()
-      .where('gateway_id', gateway.id)
-      .first()
-
-    if (existingConfig) {
+    const ethernetConfig = await new GatewayEthernetService().create(gateway.id, payload)
+    if (!ethernetConfig) {
       return response.status(500).send({ message: 'Ethernet configuration already exists' })
     }
-
-    const ethernetConfig = await GatewayEthernetConfig.create({
-      gatewayId: gateway.id,
-      ...payload,
-    })
 
     return response.created({
       message: 'Ethernet configuration saved',
@@ -62,17 +39,13 @@ export default class GatewayEthernetsController {
 
   async hostname({ params, response }: HttpContext) {
     const gateway = await Gateway.findOrFail(params.id)
-    const hostname = await new GatewayAdvisoryLockService().run(gateway.id, () =>
-      new GatewaySshService().getHostname(gateway)
-    )
+    const hostname = await new GatewayEthernetService().getHostname(gateway)
     return response.ok({ hostname })
   }
 
   async device({ params, response }: HttpContext) {
     const gateway = await Gateway.findOrFail(params.id)
-    const config = await new GatewayAdvisoryLockService().run(gateway.id, () =>
-      new GatewaySshService().getEthernetConfig(gateway)
-    )
+    const config = await new GatewayEthernetService().getDeviceConfig(gateway)
 
     return response.ok({ config })
   }
@@ -81,53 +54,9 @@ export default class GatewayEthernetsController {
     const gateway = await Gateway.findOrFail(params.id)
     const user = auth.getUserOrFail()
 
-    const ethernetConfig = await GatewayEthernetConfig.query()
-      .where('gateway_id', gateway.id)
-      .firstOrFail()
-    if (ethernetConfig.mode === 'static' && ethernetConfig.staticIpAddress) {
-      ensureAllowedSshAddress(ethernetConfig.staticIpAddress)
-    }
-
-    const operationInProgress = await GatewayNetworkOperation.query()
-      .where('gateway_id', gateway.id)
-      .whereIn('status', ['pending', 'applying'])
-      .first()
-
-    if (operationInProgress) {
-      return response.conflict({
-        message: 'Gateway already has a network operation in progress.',
-      })
-    }
-
-    let operation: GatewayNetworkOperation
-
-    try {
-      operation = await GatewayNetworkOperation.create({
-        gatewayId: gateway.id,
-        action: ethernetConfig.mode === 'dhcp' ? 'apply_dhcp' : 'apply_static',
-        status: 'pending',
-        attempts: 0,
-        availableAt: DateTime.now(),
-        requestedByUserId: user.id,
-        requestedByEmail: user.email,
-        payload: {
-          mode: ethernetConfig.mode,
-          dhcpFallbackEnabled: ethernetConfig.dhcpFallbackEnabled,
-          staticIpAddress: ethernetConfig.staticIpAddress,
-          staticPrefixLength: ethernetConfig.staticPrefixLength,
-          staticGateway: ethernetConfig.staticGateway,
-          primaryDns: ethernetConfig.primaryDns,
-          secondaryDns: ethernetConfig.secondaryDns,
-        },
-      })
-    } catch (error) {
-      if (isActiveOperationConflict(error)) {
-        return response.conflict({
-          message: 'Gateway already has a network operation in progress.',
-        })
-      }
-
-      throw error
+    const operation = await new GatewayNetworkOperationQueueService().enqueue(gateway, user)
+    if (!operation) {
+      return response.conflict({ message: 'Gateway already has a network operation in progress.' })
     }
 
     return response.accepted({

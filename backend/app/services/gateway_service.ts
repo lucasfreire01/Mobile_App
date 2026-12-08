@@ -3,20 +3,7 @@ import env from '#start/env'
 import { Exception } from '@adonisjs/core/exceptions'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
 
-type GatewayAddress = {
-  managementIpAddress?: string | null
-}
-
 export default class GatewayService {
-  ensureHasAtLeastOneAddress(gateway: GatewayAddress) {
-    if (!gateway.managementIpAddress) {
-      throw new Exception('Missing gateway management IP', {
-        status: 422,
-        code: 'E_GATEWAY_ADDRESS_REQUIRED',
-      })
-    }
-  }
-
   /**
    * Picks the first free management IP in <prefix>.2 .. <prefix>.254.
    * (.1 is reserved for the original test gateway.)
@@ -41,16 +28,6 @@ export default class GatewayService {
       status: 409,
       code: 'E_GATEWAY_IP_POOL_EXHAUSTED',
     })
-  }
-
-  async ensureManagementIpIsFree(ip: string) {
-    const existing = await Gateway.findBy('management_ip_address', ip)
-    if (existing) {
-      throw new Exception(`Management IP ${ip} already in use`, {
-        status: 409,
-        code: 'E_GATEWAY_IP_IN_USE',
-      })
-    }
   }
 
   /** CloudConnexa-safe name: letters, digits and dashes. */

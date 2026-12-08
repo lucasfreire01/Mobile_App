@@ -8,7 +8,7 @@ $version = '24.22.2'
 $output = $OutputPath
 $output = [System.IO.Path]::GetFullPath($output)
 if ([System.IO.Path]::GetExtension($output).ToLowerInvariant() -ne '.exe') { throw 'O pacote Windows deve ser um executável .exe.' }
-$files = @('gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts', 'install_gateway_bridge_windows.ps1')
+$files = @('gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts', 'install_gateway_bridge_windows.ps1')
 foreach ($file in $files) {
     if (-not (Test-Path (Join-Path $PSScriptRoot $file) -PathType Leaf)) { throw 'Fontes da ponte incompletas.' }
 }
@@ -45,6 +45,9 @@ try {
     Copy-Item (Join-Path $work "node/node-v$version-win-x64/node.exe") $package
     Copy-Item (Join-Path $PSScriptRoot 'gateway_lan_bridge.ts') $package
     Copy-Item (Join-Path $PSScriptRoot 'bridge_pairing_relay.ts') $package
+    Copy-Item (Join-Path $PSScriptRoot 'bridge_network_interfaces.ts') $package
+    Copy-Item (Join-Path $PSScriptRoot 'bridge_gateway_discovery.ts') $package
+    Copy-Item (Join-Path $PSScriptRoot 'bridge_tcp_tunnels.ts') $package
     Copy-Item (Join-Path $PSScriptRoot 'gateway_dhcp.ts') $package
     Copy-Item (Join-Path $PSScriptRoot 'install_gateway_bridge_windows.ps1') (Join-Path $package 'install.ps1')
     if (Test-Path $CertificatePath -PathType Leaf) {

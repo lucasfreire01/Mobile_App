@@ -67,7 +67,7 @@ test.group('Authentication security', (group) => {
       .from('auth_access_tokens')
       .where('id', stored.id)
       .update({
-        expires_at: DateTime.now().minus({ minutes: 1 }).toSQL({ includeOffset: false }),
+        expires_at: DateTime.now().minus({ minutes: 1 }).toJSDate(),
       })
     const expired = await client
       .get('/api/v1/account/profile')

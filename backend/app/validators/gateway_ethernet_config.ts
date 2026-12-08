@@ -24,3 +24,45 @@ const ethernetConfigSchema = vine
   )
 
 export const updateGatewayEthernetConfValidator = vine.create(ethernetConfigSchema)
+
+export type GatewayNetworkConfigPayload = {
+  mode: 'dhcp' | 'static'
+  dhcpFallbackEnabled: boolean
+  staticIpAddress: string | null
+  staticPrefixLength: number | null
+  staticGateway: string | null
+  primaryDns: string | null
+  secondaryDns: string | null
+}
+
+export function parseGatewayNetworkConfigPayload(payload: unknown): GatewayNetworkConfigPayload | null {
+  let value: unknown = payload
+
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return null
+    }
+  }
+
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const config = value as Record<string, unknown>
+
+  if (
+    (config.mode !== 'dhcp' && config.mode !== 'static') ||
+    typeof config.dhcpFallbackEnabled !== 'boolean' ||
+    (typeof config.staticIpAddress !== 'string' && config.staticIpAddress !== null) ||
+    (typeof config.staticPrefixLength !== 'number' && config.staticPrefixLength !== null) ||
+    (typeof config.staticGateway !== 'string' && config.staticGateway !== null) ||
+    (typeof config.primaryDns !== 'string' && config.primaryDns !== null) ||
+    (typeof config.secondaryDns !== 'string' && config.secondaryDns !== null)
+  ) {
+    return null
+  }
+
+  return config as GatewayNetworkConfigPayload
+}

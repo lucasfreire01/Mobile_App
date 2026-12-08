@@ -21,7 +21,7 @@ async function fixture(t) {
   const node = join(source, 'bin/node')
   await writeFile(node, `#!/bin/sh\nexec '${process.execPath.replaceAll("'", "'\\''")}' "$@"\n`)
   await chmod(node, 0o755)
-  for (const file of ['gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'validate_bridge_installation.ts', 'install_gateway_bridge_linux.sh']) {
+  for (const file of ['gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'validate_bridge_installation.ts', 'install_gateway_bridge_linux.sh']) {
     await copyFile(new URL(`../${file}`, import.meta.url), join(source, file))
   }
   await writeFile(join(source, 'bridge.json'), JSON.stringify(grant))

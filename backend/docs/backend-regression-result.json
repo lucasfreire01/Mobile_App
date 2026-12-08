@@ -1,9 +1,13 @@
 {
-  "startedAt": "2026-12-03T16:18:07.162Z",
-  "database": "saganexus_test_2d19ba4ecefe3d1f964f2543",
+  "startedAt": "2026-12-08T12:14:51.987Z",
+  "database": "saganexus_test_4c90178e5d92880f0dd1c203",
   "testRoleSuperuser": false,
   "credentialsPersisted": false,
   "operationalDatabaseUsedForTests": false,
-  "errorCode": "ECONNREFUSED",
-  "finishedAt": "2026-12-03T16:18:07.173Z"
+  "operationalTableAccessDenied": true,
+  "exitCode": 0,
+  "testsPassed": 198,
+  "databaseRemoved": true,
+  "roleRemoved": true,
+  "finishedAt": "2026-12-08T12:15:00.797Z"
 }

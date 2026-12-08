@@ -36,7 +36,7 @@ test.group('DHCP fallback command', () => {
     assert.include(command, 'gateway_dhcp_fallback.sh >/dev/null 2>&1')
   })
 
-  test('does not configure a secondary DNS when it is absent', ({ assert }) => {
+  test('clears a previously configured secondary DNS when it is absent', ({ assert }) => {
     const command = buildDhcpFallbackCommand({
       ipAddress: '10.42.0.126',
       prefixLength: 24,
@@ -45,7 +45,7 @@ test.group('DHCP fallback command', () => {
       secondaryDns: null,
     })
 
-    assert.notInclude(command, 'gateway_fallback.wan.secondary_dns')
+    assert.include(command, "uci set gateway_fallback.wan.secondary_dns=''")
   })
 
   test('writes a script that needs consecutive failures and observes cooldown', ({ assert }) => {

@@ -11,8 +11,10 @@ class FakeClient extends EventEmitter {
   output: string | null = '192.0.2.22\n'
   execError = false
   onExec = () => {}
+  onConnect = () => {}
   connect() {
     this.connects++
+    this.onConnect()
     if (this.ready) this.emit('ready')
     return this
   }
@@ -59,10 +61,21 @@ test.group('Cancellable single-connection SSH status probe', () => {
     const { client, service, gateway } = setup()
     client.ready = false
     const controller = new AbortController()
+    const started = new Promise<void>((resolve) => { client.onConnect = resolve })
     const result = service.probeStatus(gateway, controller.signal)
+    await started
     controller.abort()
     await assert.rejects(() => result, /monitoring cancelled/)
     assert.isTrue(client.destroyed)
+  })
+
+  test('does not open an SSH connection when cancelled before connection setup', async ({ assert }) => {
+    const { client, service, gateway } = setup()
+    const controller = new AbortController()
+    const result = service.probeStatus(gateway, controller.signal)
+    controller.abort()
+    await assert.rejects(() => result, /monitoring cancelled/)
+    assert.equal(client.connects, 0)
   })
 
   test('cancels a stalled WAN command while retaining successful SSH liveness', async ({

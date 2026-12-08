@@ -1,41 +1,8 @@
+import { readConnections, type ReadConnections } from '#services/vpn/aws_client_vpn_connections'
+import { resolveAwsClientVpnSession } from '#validators/aws_client_vpn'
 import { Exception } from '@adonisjs/core/exceptions'
-import { execFile } from 'node:child_process'
-import { promisify } from 'node:util'
 import { ensureAllowedSshAddress } from '#services/gateway_ssh_address_policy'
 import type { AttachedVpnProvider } from '#services/vpn/types'
-
-const run = promisify(execFile)
-type Endpoint = { id: string; region: string }
-type ReadConnections = (endpoint: Endpoint, signal?: AbortSignal) => Promise<unknown>
-
-const readConnections: ReadConnections = async ({ id, region }, signal) => {
-  const { stdout } = await run(
-    'aws',
-    [
-      'ec2',
-      'describe-client-vpn-connections',
-      '--client-vpn-endpoint-id',
-      id,
-      '--region',
-      region,
-      '--output',
-      'json',
-      '--no-cli-pager',
-      '--no-cli-auto-prompt',
-      '--query',
-      '{Connections:Connections[].{ClientVpnEndpointId:ClientVpnEndpointId,CommonName:CommonName,ClientIp:ClientIp,Status:Status.Code},NextToken:NextToken}',
-    ],
-    { signal, timeout: 10_000, maxBuffer: 2 * 1024 * 1024 }
-  )
-  return JSON.parse(stdout)
-}
-
-function invalidConnections() {
-  return new Exception('AWS returned an invalid Client VPN connection response.', {
-    status: 502,
-    code: 'E_AWS_CLIENT_VPN_RESPONSE_INVALID',
-  })
-}
 
 export default class AwsClientVpnProvider implements AttachedVpnProvider {
   readonly id = 'aws_client_vpn'
@@ -79,28 +46,7 @@ export default class AwsClientVpnProvider implements AttachedVpnProvider {
       })
     }
     if (signal?.aborted) throw new Error('Gateway monitoring cancelled')
-    if (!result || typeof result !== 'object' || !('Connections' in result) ||
-        !Array.isArray(result.Connections) || ('NextToken' in result && result.NextToken != null)) {
-      throw invalidConnections()
-    }
-
-    const matches: string[] = []
-    for (const value of result.Connections as unknown[]) {
-      if (!value || typeof value !== 'object') throw invalidConnections()
-      const session = value as Record<string, unknown>
-      if (session.ClientVpnEndpointId !== endpointId || typeof session.Status !== 'string') {
-        throw invalidConnections()
-      }
-      if (session.Status !== 'active' || session.CommonName !== connectorId) continue
-      if (typeof session.ClientIp !== 'string') throw invalidConnections()
-      matches.push(session.ClientIp)
-    }
-    if (matches.length > 1) {
-      throw new Exception('AWS reported multiple active VPN sessions for this gateway identity.', {
-        status: 503,
-        code: 'E_AWS_CLIENT_VPN_SESSION_AMBIGUOUS',
-      })
-    }
-    return matches.length === 1 ? ensureAllowedSshAddress(matches[0]) : null
+    const address = resolveAwsClientVpnSession(result, endpointId, connectorId)
+    return address === null ? null : ensureAllowedSshAddress(address)
   }
 }

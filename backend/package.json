@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "node bin/server.js",
-    "build": "node ace build",
+    "build": "node ace build && node scripts/stage-bridge-build.mjs",
     "dev": "node ace serve --hmr",
     "worker:gateway-network": "node ace gateway:network-worker",
     "worker:gateway-status": "node ace gateway:status-worker",

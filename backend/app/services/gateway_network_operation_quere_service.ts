@@ -1,3 +1,6 @@
+import type Gateway from '#models/gateway'
+import GatewayEthernetConfig from '#models/gateway_ethernet_config'
+import { ensureAllowedSshAddress } from '#services/gateway_ssh_address_policy'
 import GatewayNetworkOperation from '#models/gateway_network_operation'
 import db from '@adonisjs/lucid/services/db'
 import { randomUUID } from 'node:crypto'
@@ -12,7 +15,68 @@ type ClaimedOperation = {
 
 const PROCESSING_DURATION_MINUTES = 5
 
+const ACTIVE_OPERATION_INDEX = 'gateway_network_operations_one_active_per_gateway'
+
+function isActiveOperationConflict(error: unknown) {
+  if (typeof error !== 'object' || error === null) {
+    return false
+  }
+
+  const databaseError = error as { code?: unknown; constraint?: unknown }
+
+  return databaseError.code === '23505' && databaseError.constraint === ACTIVE_OPERATION_INDEX
+}
+
 export default class GatewayNetworkOperationQueueService {
+  async enqueue(gateway: Gateway, user: { id: number; email: string }) {
+    const ethernetConfig = await GatewayEthernetConfig.query()
+      .where('gateway_id', gateway.id)
+      .firstOrFail()
+    if (ethernetConfig.mode === 'static' && ethernetConfig.staticIpAddress) {
+      ensureAllowedSshAddress(ethernetConfig.staticIpAddress)
+    }
+
+    const operationInProgress = await GatewayNetworkOperation.query()
+      .where('gateway_id', gateway.id)
+      .whereIn('status', ['pending', 'applying'])
+      .first()
+
+    if (operationInProgress) {
+      return null
+    }
+
+    let operation: GatewayNetworkOperation
+
+    try {
+      operation = await GatewayNetworkOperation.create({
+        gatewayId: gateway.id,
+        action: ethernetConfig.mode === 'dhcp' ? 'apply_dhcp' : 'apply_static',
+        status: 'pending',
+        attempts: 0,
+        availableAt: DateTime.now(),
+        requestedByUserId: user.id,
+        requestedByEmail: user.email,
+        payload: {
+          mode: ethernetConfig.mode,
+          dhcpFallbackEnabled: ethernetConfig.dhcpFallbackEnabled,
+          staticIpAddress: ethernetConfig.staticIpAddress,
+          staticPrefixLength: ethernetConfig.staticPrefixLength,
+          staticGateway: ethernetConfig.staticGateway,
+          primaryDns: ethernetConfig.primaryDns,
+          secondaryDns: ethernetConfig.secondaryDns,
+        },
+      })
+    } catch (error) {
+      if (isActiveOperationConflict(error)) {
+        return null
+      }
+
+      throw error
+    }
+
+    return operation
+  }
+
   async claimNext(): Promise<ClaimedOperation | null> {
     const processingToken = randomUUID()
     const now = DateTime.now()

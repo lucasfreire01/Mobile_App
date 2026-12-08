@@ -1,57 +1,40 @@
+import {
+  bridgeSessionIdValidator,
+  createBridgeSessionValidator,
+  registerBridgeValidator,
+  approveBridgeSessionValidator,
+  bridgeTokenValidator,
+  activateBridgeValidator,
+  signedBridgeActivationValidator,
+  bridgeReceiptValidator,
+  downloadBridgeValidator,
+  hasBridgeRegistrationFields,
+  hasSignedBridgeActivation,
+  bridgeAuthorizationToken,
+} from '#validators/bridge_pairing'
 import type { HttpContext } from '@adonisjs/core/http'
-import vine from '@vinejs/vine'
 import BridgePairingService from '#services/bridge_pairing_service'
 import BridgePackageService from '#services/bridge_package_service'
 import env from '#start/env'
 import { createReadStream } from 'node:fs'
-
-const mac = () => vine.string().regex(/^(?:[a-f0-9]{2}:){5}[a-f0-9]{2}$/i)
-const sessionId = vine.compile(vine.object({ id: vine.string().uuid() }))
-const create = vine.compile(
-  vine.object({
-    bridgeId: vine.string().uuid(),
-    gatewayMacs: vine.array(mac()).minLength(1).maxLength(64),
-  })
-)
-const provision = vine.compile(
-  vine.object({
-    bridgeId: vine.string().uuid(),
-    publicKey: vine.string().trim().minLength(80).maxLength(256),
-  })
-)
-const approve = vine.compile(
-  vine.object({
-    gatewayId: vine.number().positive().withoutDecimals(),
-    gatewayMac: mac(),
-    enrollmentCode: vine.string().regex(/^[A-Za-z0-9_-]{43}$/),
-  })
-)
-const proof = vine.compile(vine.object({ token: vine.string().regex(/^[A-Za-z0-9_-]{43}$/) }))
-const activation = vine.compile(
-  vine.object({ bridgeToken: vine.string().regex(/^[A-Za-z0-9_-]{43}$/) })
-)
-const signedActivation = vine.compile(
-  vine.object({
-    bridgeToken: vine.string().regex(/^[A-Za-z0-9_-]{43}$/),
-    proof: vine.string().regex(/^[A-Za-z0-9_-]{86}$/),
-  })
-)
-const receipt = vine.compile(vine.object({ outcome: vine.enum(['submitted', 'failed']) }))
-const download = vine.compile(vine.object({
-  platform: vine.enum(['linux-x64', 'windows-x64']),
-  bridgeId: vine.string().uuid().optional(),
-  installationToken: vine.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
-}))
 
 export default class BridgePairingsController {
   private service = new BridgePairingService()
 
   async download({ auth, request, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const input = await request.validateUsing(download)
-    const artifact = input.bridgeId && input.installationToken
-      ? await new BridgePackageService().createFromInstallationGrant(input.bridgeId, input.installationToken, input.platform, env.get('APP_URL'))
-      : await new BridgePackageService().create(auth.getUserOrFail().id, input.platform, env.get('APP_URL'))
+    const input = await request.validateUsing(downloadBridgeValidator)
+    const service = new BridgePackageService()
+    const apiUrl = env.get('APP_URL')
+    let artifact: Awaited<ReturnType<BridgePackageService['create']>>
+    if (input.bridgeId && input.installationToken) {
+      artifact = await service.createFromInstallationGrant(input.bridgeId, input.installationToken, input.platform, apiUrl)
+    } else {
+      await auth.authenticateUsing()
+      const user = auth.getUserOrFail()
+      if (!user.isAdmin) return response.forbidden({ message: 'Administrator access required.' })
+      artifact = await service.create(user.id, input.platform, apiUrl)
+    }
     if (response.response.destroyed) {
       await artifact.cleanup(true)
       return
@@ -85,11 +68,10 @@ export default class BridgePairingsController {
   async provision({ auth, request, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
     const userId = auth.getUserOrFail().id
-    const body = request.all()
-    if (!('bridgeId' in body) && !('publicKey' in body)) {
+    if (!hasBridgeRegistrationFields(request.all())) {
       return response.created(await this.service.provisionBridge(userId))
     }
-    const input = await request.validateUsing(provision)
+    const input = await request.validateUsing(registerBridgeValidator)
     return response.created(
       await this.service.registerBridge(userId, input.bridgeId, input.publicKey)
     )
@@ -97,30 +79,30 @@ export default class BridgePairingsController {
 
   async activate({ params, request, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const { id } = await sessionId.validate({ id: params.id })
-    if (request.hasBody() && 'proof' in request.all()) {
-      const { bridgeToken, proof: activationProof } = await request.validateUsing(signedActivation)
+    const { id } = await bridgeSessionIdValidator.validate({ id: params.id })
+    if (request.hasBody() && hasSignedBridgeActivation(request.all())) {
+      const { bridgeToken, proof: activationProof } = await request.validateUsing(signedBridgeActivationValidator)
       return response.created(await this.service.activateBridge(id, '', bridgeToken, activationProof))
     }
-    const { token } = await proof.validate({
-      token: request.header('authorization')?.replace(/^Bearer /, ''),
+    const { token } = await bridgeTokenValidator.validate({
+      token: bridgeAuthorizationToken(request.header('authorization')),
     })
-    const { bridgeToken } = await request.validateUsing(activation)
+    const { bridgeToken } = await request.validateUsing(activateBridgeValidator)
     return response.created(await this.service.activateBridge(id, token, bridgeToken))
   }
 
   async revoke({ auth, params, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const { id } = await sessionId.validate({ id: params.id })
+    const { id } = await bridgeSessionIdValidator.validate({ id: params.id })
     await this.service.revokeBridge(id, auth.getUserOrFail().id)
     return response.noContent()
   }
 
   async store({ request, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const input = await request.validateUsing(create)
-    const { token } = await proof.validate({
-      token: request.header('authorization')?.replace(/^Bearer /, ''),
+    const input = await request.validateUsing(createBridgeSessionValidator)
+    const { token } = await bridgeTokenValidator.validate({
+      token: bridgeAuthorizationToken(request.header('authorization')),
     })
     return response.created(
       await this.service.create(input.gatewayMacs, { bridgeId: input.bridgeId, token })
@@ -129,34 +111,34 @@ export default class BridgePairingsController {
 
   async approve({ auth, params, request, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const { id } = await sessionId.validate({ id: params.id })
-    const input = await request.validateUsing(approve)
+    const { id } = await bridgeSessionIdValidator.validate({ id: params.id })
+    const input = await request.validateUsing(approveBridgeSessionValidator)
     const user = auth.getUserOrFail()
     return response.ok(await this.service.authorize(id, user.id, input, user.isAdmin))
   }
 
   async poll({ params, request, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const { id } = await sessionId.validate({ id: params.id })
-    const { token } = await proof.validate({
-      token: request.header('authorization')?.replace(/^Bearer /, ''),
+    const { id } = await bridgeSessionIdValidator.validate({ id: params.id })
+    const { token } = await bridgeTokenValidator.validate({
+      token: bridgeAuthorizationToken(request.header('authorization')),
     })
     return response.ok(await this.service.poll(id, token))
   }
 
   async acknowledge({ params, request, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const { id } = await sessionId.validate({ id: params.id })
-    const { token } = await proof.validate({
-      token: request.header('authorization')?.replace(/^Bearer /, ''),
+    const { id } = await bridgeSessionIdValidator.validate({ id: params.id })
+    const { token } = await bridgeTokenValidator.validate({
+      token: bridgeAuthorizationToken(request.header('authorization')),
     })
-    const { outcome } = await request.validateUsing(receipt)
+    const { outcome } = await request.validateUsing(bridgeReceiptValidator)
     return response.ok(await this.service.acknowledge(id, token, outcome))
   }
 
   async show({ auth, params, response }: HttpContext) {
     response.header('Cache-Control', 'no-store')
-    const { id } = await sessionId.validate({ id: params.id })
+    const { id } = await bridgeSessionIdValidator.validate({ id: params.id })
     const user = auth.getUserOrFail()
     return response.ok(await this.service.status(id, user.id, user.isAdmin))
   }

@@ -12,7 +12,7 @@ if [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/bus" ]; then
   export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 fi
 umask 077
-for file in bin/node gateway_lan_bridge.ts bridge_pairing_relay.ts validate_bridge_installation.ts; do
+for file in bin/node gateway_lan_bridge.ts bridge_network_interfaces.ts bridge_gateway_discovery.ts bridge_tcp_tunnels.ts bridge_pairing_relay.ts validate_bridge_installation.ts; do
   [ -s "$source_dir/$file" ] || { echo 'Pacote da ponte incompleto.' >&2; exit 1; }
 done
 config="$source_dir/bridge.json"
@@ -33,7 +33,7 @@ cleanup() {
   if [ "$result" -ne 0 ] && [ "$committing" = true ]; then
     systemctl --user stop "$service" >/dev/null 2>&1 || true
     if [ "$was_enabled" = false ]; then systemctl --user disable "$service" >/dev/null 2>&1 || true; fi
-    for file in bin/node gateway_lan_bridge.ts bridge_pairing_relay.ts validate_bridge_installation.ts bridge.json; do
+    for file in bin/node gateway_lan_bridge.ts bridge_network_interfaces.ts bridge_gateway_discovery.ts bridge_tcp_tunnels.ts bridge_pairing_relay.ts validate_bridge_installation.ts bridge.json; do
       if [ -f "$work/backup/$file" ]; then
         cp -p "$work/backup/$file" "$install_dir/$file"
       else
@@ -54,11 +54,11 @@ work="$(mktemp -d "$install_dir.install.XXXXXX")"
 mkdir -p "$work/stage/bin" "$work/backup/bin" "$install_dir/bin"
 chmod 0700 "$install_dir"
 install -m 0755 "$source_dir/bin/node" "$work/stage/bin/node"
-for file in gateway_lan_bridge.ts bridge_pairing_relay.ts validate_bridge_installation.ts; do
+for file in gateway_lan_bridge.ts bridge_network_interfaces.ts bridge_gateway_discovery.ts bridge_tcp_tunnels.ts bridge_pairing_relay.ts validate_bridge_installation.ts; do
   install -m 0644 "$source_dir/$file" "$work/stage/$file"
 done
 install -m 0600 "$config" "$work/stage/bridge.json"
-for file in bin/node gateway_lan_bridge.ts bridge_pairing_relay.ts validate_bridge_installation.ts bridge.json; do
+for file in bin/node gateway_lan_bridge.ts bridge_network_interfaces.ts bridge_gateway_discovery.ts bridge_tcp_tunnels.ts bridge_pairing_relay.ts validate_bridge_installation.ts bridge.json; do
   if [ -f "$install_dir/$file" ]; then cp -p "$install_dir/$file" "$work/backup/$file"; fi
 done
 if [ -f "$unit_dir/$service" ]; then cp -p "$unit_dir/$service" "$work/backup/unit"; fi
@@ -80,7 +80,7 @@ if systemctl --user is-active --quiet "$service"; then was_active=true; fi
 if systemctl --user is-enabled --quiet "$service"; then was_enabled=true; fi
 committing=true
 if [ "$was_active" = true ]; then systemctl --user stop "$service"; fi
-for file in bin/node gateway_lan_bridge.ts bridge_pairing_relay.ts validate_bridge_installation.ts bridge.json; do
+for file in bin/node gateway_lan_bridge.ts bridge_network_interfaces.ts bridge_gateway_discovery.ts bridge_tcp_tunnels.ts bridge_pairing_relay.ts validate_bridge_installation.ts bridge.json; do
   mv "$work/stage/$file" "$install_dir/$file"
 done
 mv "$work/stage/unit" "$unit_dir/$service"

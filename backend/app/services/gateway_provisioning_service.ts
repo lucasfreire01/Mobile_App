@@ -1,3 +1,4 @@
+import GatewaySshHostKeyRotation from '#models/gateway_ssh_host_key_rotation'
 import db from '@adonisjs/lucid/services/db'
 import { Exception } from '@adonisjs/core/exceptions'
 import type { TransactionClientContract } from '@adonisjs/lucid/types/database'
@@ -6,6 +7,7 @@ import Gateway from '#models/gateway'
 import GatewayService from '#services/gateway_service'
 import {
   gatewayVpnAttributes,
+  gatewayVpnResources,
   requireManagedVpnProvider,
   requireVpnProfile,
   resolveVpnProvider,
@@ -402,4 +404,87 @@ export default class GatewayProvisioningService {
       return true
     })
   }
+
+  async update(id: number | string, payload: Omit<Payload, 'sshHostKeyFingerprint'>) {
+    return db.transaction(async (trx) => {
+      await trx.rawQuery("SET LOCAL lock_timeout = '5s'")
+      await trx.rawQuery('SELECT pg_advisory_xact_lock(?)', [MANAGEMENT_IP_LOCK])
+      const gateway = await Gateway.findOrFail(id, { client: trx })
+      if (payload.name !== gateway.name?.trim()) {
+        await assertGatewayNameAvailable(trx, payload.name, { gatewayId: gateway.id })
+      }
+      if (payload.managementIpAddress) {
+        ensureAllowedSshAddress(payload.managementIpAddress)
+        const normalized = await trx.rawQuery('SELECT host(?::inet) AS address', [
+          payload.managementIpAddress,
+        ])
+        payload.managementIpAddress = normalized.rows[0].address
+        const reserved = await trx
+          .from('gateway_ip_reservations')
+          .where('management_ip_address', payload.managementIpAddress!)
+          .first()
+        if (reserved) throw managementIpConflict()
+      }
+      gateway.merge(payload)
+      try {
+        await gateway.save()
+      } catch (error) {
+        rethrowManagementIpConflict(error)
+      }
+      return gateway
+    })
+
+  }
+
+  async destroy(id: number | string) {
+    const gateway = await Gateway.findOrFail(id)
+
+    // Remove remote resources first; if it fails, keep the record and its provider binding.
+    const binding = gatewayVpnResources(gateway)
+    if (binding.ownership !== 'attached' && binding.networkId) {
+      const provider = requireManagedVpnProvider(await resolveVpnProvider(gateway.vpnProvider))
+      await provider.deleteGateway(binding.networkId, { allowMissing: true })
+    }
+
+    await gateway.delete()
+
+  }
+  async rotateSshHostKey(
+    gatewayId: number | string,
+    payload: { sshHostKeyFingerprint: string; reason: string },
+    user: { id: number; email: string }
+  ) {
+    return db.transaction(async (trx) => {
+      const gateway = await Gateway.query({ client: trx })
+        .where('id', gatewayId)
+        .forUpdate()
+        .firstOrFail()
+
+      if (gateway.sshHostKeyFingerprint === payload.sshHostKeyFingerprint) {
+        throw new Exception('Gateway already uses this SSH host key fingerprint.', {
+          status: 409,
+          code: 'E_GATEWAY_SSH_HOST_KEY_UNCHANGED',
+        })
+      }
+
+      const auditEvent = new GatewaySshHostKeyRotation()
+      auditEvent.useTransaction(trx)
+      auditEvent.fill({
+        gatewayId: gateway.id,
+        requestedByUserId: user.id,
+        requestedByEmail: user.email,
+        previousFingerprint: gateway.sshHostKeyFingerprint,
+        nextFingerprint: payload.sshHostKeyFingerprint,
+        reason: payload.reason,
+      })
+
+      gateway.sshHostKeyFingerprint = payload.sshHostKeyFingerprint
+      await gateway.save()
+      await auditEvent.save()
+
+      return auditEvent
+    })
+
+  }
+
 }

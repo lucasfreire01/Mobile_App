@@ -1,3 +1,4 @@
+import { type EthernetConfig, type EthernetDraft, createEmptyEthernetDraft, toEthernetDraft, buildEthernetPayload } from "../../lib/gateway-ethernet";
 import { useActiveRefresh } from "../../lib/use-active-refresh";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -27,17 +28,6 @@ type Gateway = {
   lastSeenAt: string | null;
 };
 
-type EthernetConfig = {
-  id: number;
-  mode: "dhcp" | "static";
-  dhcpFallbackEnabled: boolean;
-  staticIpAddress: string | null;
-  staticPrefixLength: number | null;
-  staticGateway: string | null;
-  primaryDns: string | null;
-  secondaryDns: string | null;
-};
-
 type NetworkOperation = {
   id: number;
   action: string;
@@ -53,40 +43,6 @@ type SecurityAlert = {
   status: "open" | "acknowledged";
   message: string;
 };
-
-type EthernetDraft = {
-  mode: "dhcp" | "static";
-  dhcpFallbackEnabled: boolean;
-  staticIpAddress: string;
-  staticPrefixLength: string;
-  staticGateway: string;
-  primaryDns: string;
-  secondaryDns: string;
-};
-
-function createEmptyEthernetDraft(): EthernetDraft {
-  return {
-    mode: "dhcp",
-    dhcpFallbackEnabled: false,
-    staticIpAddress: "",
-    staticPrefixLength: "24",
-    staticGateway: "",
-    primaryDns: "",
-    secondaryDns: "",
-  };
-}
-
-function toEthernetDraft(config: EthernetConfig): EthernetDraft {
-  return {
-    mode: config.mode,
-    dhcpFallbackEnabled: config.dhcpFallbackEnabled,
-    staticIpAddress: config.staticIpAddress ?? "",
-    staticPrefixLength: config.staticPrefixLength?.toString() ?? "",
-    staticGateway: config.staticGateway ?? "",
-    primaryDns: config.primaryDns ?? "",
-    secondaryDns: config.secondaryDns ?? "",
-  };
-}
 
 function formatDate(value: string | null) {
   if (!value) return "Nunca";
@@ -329,20 +285,11 @@ export default function GatewayDetailsScreen() {
       return;
     }
 
-    const requiresStaticProfile =
-      ethernetDraft.mode === "static" || ethernetDraft.dhcpFallbackEnabled;
-    const prefixLength = Number(ethernetDraft.staticPrefixLength);
-
-    if (
-      requiresStaticProfile &&
-      (!ethernetDraft.staticIpAddress ||
-        !ethernetDraft.staticGateway ||
-        !ethernetDraft.primaryDns ||
-        !Number.isInteger(prefixLength) ||
-        prefixLength < 1 ||
-        prefixLength > 32)
-    ) {
-      setError("Informe IP, prefixo entre 1 e 32, gateway e DNS primário.");
+    let payload: ReturnType<typeof buildEthernetPayload>;
+    try {
+      payload = buildEthernetPayload(ethernetDraft);
+    } catch (validationError) {
+      setError(validationError instanceof Error ? validationError.message : "Configuração inválida.");
       return;
     }
 
@@ -351,23 +298,6 @@ export default function GatewayDetailsScreen() {
     setSaveMessage(null);
 
     try {
-      const payload = {
-        mode: ethernetDraft.mode,
-        dhcpFallbackEnabled: ethernetDraft.dhcpFallbackEnabled,
-        ...(requiresStaticProfile && ethernetDraft.staticIpAddress
-          ? { staticIpAddress: ethernetDraft.staticIpAddress }
-          : {}),
-        ...(ethernetDraft.staticPrefixLength
-          ? { staticPrefixLength: prefixLength }
-          : {}),
-        ...(requiresStaticProfile && ethernetDraft.staticGateway
-          ? { staticGateway: ethernetDraft.staticGateway }
-          : {}),
-        ...(ethernetDraft.primaryDns
-          ? { primaryDns: ethernetDraft.primaryDns }
-          : {}),
-        secondaryDns: ethernetDraft.secondaryDns.trim() || null,
-      };
       const endpoint = ethernetConfig
         ? `/gateways/${id}/ethernet/${ethernetConfig.id}`
         : `/gateways/${id}/ethernet`;

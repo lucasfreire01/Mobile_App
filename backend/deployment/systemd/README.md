@@ -16,7 +16,7 @@ No diretório do projeto:
 
 ```bash
 npm ci
-node ace build
+npm run build
 cd build
 npm ci --omit=dev
 node scripts/with-db-admin.mjs migration:run --force

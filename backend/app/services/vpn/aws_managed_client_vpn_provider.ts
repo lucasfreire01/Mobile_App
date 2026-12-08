@@ -1,3 +1,5 @@
+import { readConnections } from '#services/vpn/aws_client_vpn_connections'
+import { resolveAwsClientVpnSession } from '#validators/aws_client_vpn'
 import { Exception } from '@adonisjs/core/exceptions'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -56,22 +58,19 @@ export default class AwsManagedClientVpnProvider implements SessionAddressVpnPro
       status: 'issuing' as const,
     }
     await this.store.reserve(identity)
-    try {
-      const certificateArn = await this.authority.issue(key)
-      const issued = { ...identity, certificateArn, status: 'issuing' as const }
-      await this.store.update(issued)
-      await onNetworkCreated(certificateArn)
-      const authorityPem = await this.authority.getRootAuthorityCertificate()
-      const certificate = await this.authority.getCertificate(certificateArn, key, authorityPem)
-      await this.store.update({
-        ...issued,
-        certificatePem: certificate.certificatePem,
-        certificateSerial: certificate.serial,
-      })
-      return { networkId: certificateArn, connectorId }
-    } catch (error) {
-      throw error
-    }
+    const certificateArn = await this.authority.issue(key)
+    const issued = { ...identity, certificateArn, status: 'issuing' as const }
+    await this.store.update(issued)
+    await onNetworkCreated(certificateArn)
+    const authorityPem = await this.authority.getRootAuthorityCertificate()
+    const certificate = await this.authority.getCertificate(certificateArn, key, authorityPem)
+    await this.store.update({
+      ...issued,
+      certificatePem: certificate.certificatePem,
+      certificateSerial: certificate.serial,
+    })
+    return { networkId: certificateArn, connectorId }
+
   }
 
   async getProfile(connectorId: string) {
@@ -113,33 +112,19 @@ export default class AwsManagedClientVpnProvider implements SessionAddressVpnPro
     const identity = await this.store.get(connectorId)
     if (!identity || identity.status !== 'active' || !identity.certificatePem) return null
     if (signal?.aborted) throw new Error('Gateway monitoring cancelled')
-    const { stdout } = await run('aws', [
-      'ec2', 'describe-client-vpn-connections',
-      '--client-vpn-endpoint-id', this.endpointId,
-      '--region', this.region,
-      '--output', 'json', '--no-cli-pager', '--no-cli-auto-prompt',
-      '--query', '{Connections:Connections[].{ClientVpnEndpointId:ClientVpnEndpointId,CommonName:CommonName,ClientIp:ClientIp,Status:Status.Code},NextToken:NextToken}',
-    ], { signal, timeout: 20_000, maxBuffer: 2 * 1024 * 1024 })
+    let result: unknown
+    try {
+      result = await readConnections({ id: this.endpointId, region: this.region }, signal, 20_000)
+    } catch {
+      if (signal?.aborted) throw new Error('Gateway monitoring cancelled')
+      throw new Exception('AWS Client VPN session lookup failed.', {
+        status: 503,
+        code: 'E_AWS_CLIENT_VPN_SESSION_LOOKUP_FAILED',
+      })
+    }
     if (signal?.aborted) throw new Error('Gateway monitoring cancelled')
-    const result = JSON.parse(stdout) as { Connections?: Array<Record<string, unknown>>; NextToken?: unknown }
-    if (!Array.isArray(result.Connections) || result.NextToken != null) {
-      throw new Exception('AWS Client VPN returned an incomplete session list.', {
-        status: 503,
-        code: 'E_AWS_CLIENT_VPN_RESPONSE_INVALID',
-      })
-    }
-    const matches = result.Connections.filter((entry) =>
-      entry.ClientVpnEndpointId === this.endpointId && entry.CommonName === connectorId && entry.Status === 'active'
-    )
-    if (matches.length > 1) {
-      throw new Exception('AWS reported multiple active sessions for this gateway.', {
-        status: 503,
-        code: 'E_AWS_CLIENT_VPN_SESSION_AMBIGUOUS',
-      })
-    }
-    return matches.length === 1 && typeof matches[0].ClientIp === 'string'
-      ? ensureAllowedSshAddress(matches[0].ClientIp)
-      : null
+    const address = resolveAwsClientVpnSession(result, this.endpointId, connectorId)
+    return address === null ? null : ensureAllowedSshAddress(address)
   }
 
   async deleteGateway(certificateArn: string) {

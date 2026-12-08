@@ -62,7 +62,7 @@ jobs:
           $start = $offset + $marker.Length
           $stream = [IO.MemoryStream]::new($bytes, $start, $bytes.Length - $start)
           $archive = [IO.Compression.ZipArchive]::new($stream)
-          foreach ($name in @('node.exe','install.ps1','install.cmd','gateway_lan_bridge.ts','bridge_pairing_relay.ts','gateway_dhcp.ts')) {
+          foreach ($name in @('node.exe','install.ps1','install.cmd','gateway_lan_bridge.ts','bridge_network_interfaces.ts','bridge_gateway_discovery.ts','bridge_tcp_tunnels.ts','bridge_pairing_relay.ts','gateway_dhcp.ts')) {
             if (-not $archive.GetEntry($name)) { throw "Missing $name" }
           }
           $archive.Dispose()

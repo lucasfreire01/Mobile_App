@@ -19,7 +19,7 @@ async function fixture(t) {
   await mkdir(scripts, { recursive: true })
   await mkdir(commands)
   await mkdir(join(downloads, 'node-v24.22.2-linux-x64/bin'), { recursive: true })
-  for (const file of ['package_gateway_bridge_linux.sh', 'gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'validate_bridge_installation.ts', 'install_gateway_bridge_linux.sh']) {
+  for (const file of ['package_gateway_bridge_linux.sh', 'gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'validate_bridge_installation.ts', 'install_gateway_bridge_linux.sh']) {
     await copyFile(new URL(`../${file}`, import.meta.url), join(scripts, file))
   }
   await writeFile(join(downloads, binary), '#!/bin/sh\nexit 0\n')
@@ -50,7 +50,7 @@ test('Linux package contains all modules, installer, bundled Node and private pe
   await mkdir(unpack)
   const extracted = spawnSync('tar', ['-xzf', f.output, '-C', unpack], { encoding: 'utf8' })
   assert.equal(extracted.status, 0, extracted.stderr)
-  for (const file of ['bin/node', 'gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'validate_bridge_installation.ts', 'bridge.json', 'install.sh']) {
+  for (const file of ['bin/node', 'gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'validate_bridge_installation.ts', 'bridge.json', 'install.sh']) {
     const fileStat = await stat(join(unpack, file))
     assert.equal(fileStat.isFile(), true)
   }
@@ -91,7 +91,7 @@ await assert.rejects(() => stat(f.log))
 
 test('Windows package script builds a universal installer without private configuration', async () => {
   const script = await readFile(new URL('../package_gateway_bridge_windows.ps1', import.meta.url), 'utf8')
-  for (const file of ['gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'install_gateway_bridge_windows.ps1']) {
+  for (const file of ['gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'install_gateway_bridge_windows.ps1']) {
     assert.match(script, new RegExp(`['\"]${file.replaceAll('.', '\\.') }['\"]`))
   }
   assert.doesNotMatch(script, /\$config|bridge\.json|installationToken/)
