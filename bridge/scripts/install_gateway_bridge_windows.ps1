@@ -23,7 +23,7 @@ function Get-PhysicalEthernetAdapters {
 }
 
 function Configure-BridgeNetworking {
-  $ethernet = Get-PhysicalEthernetAdapters
+  $ethernet = @(Get-PhysicalEthernetAdapters)
   try {
     $internet = @(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Sort-Object RouteMetric, InterfaceMetric | ForEach-Object { Get-NetAdapter -InterfaceIndex $_.ifIndex -ErrorAction SilentlyContinue } | Where-Object {
       $_ -and $_.Status -eq 'Up' -and "$($_.Name) $($_.InterfaceDescription)" -notmatch 'virtual|loopback|bluetooth|tailscale|zerotier|vpn|tunnel|docker|podman|wsl|hyper-v|vethernet|bridge|tap|wintun|wireguard|openvpn'
@@ -34,6 +34,41 @@ function Configure-BridgeNetworking {
     (Get-Service -Name SharedAccess -ErrorAction Stop).WaitForStatus('Running', [TimeSpan]::FromSeconds(15))
     $internetGuid = ([guid]::Parse(([string](Get-NetAdapter -InterfaceIndex $internet[0].ifIndex).InterfaceGuid))).ToString('B').Trim('{}').ToLowerInvariant()
     $ethernetGuid = ([guid]::Parse(([string]$ethernet[0].InterfaceGuid))).ToString('B').Trim('{}').ToLowerInvariant()
+    $networkStateDir = Join-Path $env:LOCALAPPDATA 'SagaNexus\GatewayBridge'
+    $networkStatePath = Join-Path $networkStateDir 'network-state.json'
+    $share = New-Object -ComObject HNetCfg.HNetShare
+    $sharing = @()
+    foreach ($connection in @($share.EnumEveryConnection())) {
+      $props = $share.NetConnectionProps($connection)
+      $config = $share.INetSharingConfigurationForINetConnection.Invoke($connection)
+      if ($config.SharingEnabled) {
+        $sharing += [pscustomobject]@{ guid = $props.Guid.ToString().Trim('{}').ToLowerInvariant(); type = [int]$config.SharingConnectionType }
+      }
+    }
+    foreach ($entry in $sharing) {
+      if (($entry.type -eq 0 -and $entry.guid -ne $internetGuid) -or ($entry.type -eq 1 -and $entry.guid -ne $ethernetGuid)) {
+        throw 'Existing ICS belongs to other interfaces; refusing to change it.'
+      }
+    }
+    if (-not (Test-Path $networkStatePath)) {
+      $beforeAddresses = @(Get-NetIPAddress -InterfaceIndex $ethernet[0].ifIndex -AddressFamily IPv4 | Where-Object { $_.PrefixOrigin -eq 'Manual' } | Select-Object IPAddress,PrefixLength,SkipAsSource)
+      $beforeDhcp = [string](Get-NetIPInterface -InterfaceIndex $ethernet[0].ifIndex -AddressFamily IPv4).Dhcp
+      New-Item -ItemType Directory -Force -Path $networkStateDir | Out-Null
+      [pscustomobject]@{
+        version = 1
+        internetGuid = $internetGuid
+        ethernetGuid = $ethernetGuid
+        ownedPublic = -not (@($sharing | Where-Object { $_.guid -eq $internetGuid -and $_.type -eq 0 }).Count)
+        ownedPrivate = -not (@($sharing | Where-Object { $_.guid -eq $ethernetGuid -and $_.type -eq 1 }).Count)
+        beforeAddresses = $beforeAddresses
+        beforeDhcp = $beforeDhcp
+      } | ConvertTo-Json -Depth 5 | Set-Content -Path $networkStatePath -Encoding UTF8
+    } else {
+      $previous = Get-Content -Raw $networkStatePath | ConvertFrom-Json
+      if ($previous.version -ne 1 -or $previous.internetGuid -ne $internetGuid -or $previous.ethernetGuid -ne $ethernetGuid) {
+        throw 'Existing network ownership belongs to different interfaces; uninstall first.'
+      }
+    }
     $icsScript = Join-Path $env:TEMP ('saganexus-ics-' + [guid]::NewGuid().ToString('N') + '.ps1')
     @"
 `$ErrorActionPreference = 'Stop'
@@ -88,7 +123,7 @@ $installDir = Join-Path $env:LOCALAPPDATA 'SagaNexus\GatewayBridge'
 $bridgeLog = $script:BridgeLogPath
 $runStarted = $null
 $taskName = 'SagaNexus Gateway Bridge'
-$ethernetAdapters = Get-PhysicalEthernetAdapters
+$ethernetAdapters = @(Get-PhysicalEthernetAdapters)
 if ($ethernetAdapters.Count -gt 1) {
   throw "É necessária no máximo uma interface Ethernet física ativa; encontradas $($ethernetAdapters.Count)."
 }
@@ -98,7 +133,7 @@ $ethernetIp = if ($ethernetInterface) { (Get-NetIPAddress -InterfaceIndex $ether
   Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } |
   Select-Object -First 1).IPAddress } else { $null }
 if ($ethernetInterface -and -not $ethernetIp) { throw "A interface Ethernet '$($ethernetInterface.Name)' está ativa, mas não possui IPv4." }
-$files = @('node.exe', 'bridge_log_windows.ps1', 'gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts')
+$files = @('uninstall_gateway_bridge_windows.ps1', 'node.exe', 'bridge_log_windows.ps1', 'gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts')
 foreach ($command in @('ssh.exe', 'ssh-keyscan.exe')) { if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "OpenSSH obrigatório não encontrado: $command" } }
 foreach ($file in $files) { if (-not (Test-Path (Join-Path $source $file) -PathType Leaf)) { throw "Pacote incompleto: $file" } }
 
@@ -114,6 +149,7 @@ Start-Sleep -Milliseconds 500
 $node = Join-Path $installDir 'node.exe'
 $bridge = Join-Path $installDir 'gateway_lan_bridge.ts'
 Copy-Item (Join-Path $source 'bridge_log_windows.ps1') $installDir -Force
+Copy-Item (Join-Path $source 'uninstall_gateway_bridge_windows.ps1') $installDir -Force
 Copy-Item (Join-Path $source 'node.exe') $node -Force
 Copy-Item (Join-Path $source 'gateway_lan_bridge.ts') $bridge -Force
 Copy-Item (Join-Path $source 'bridge_pairing_relay.ts') (Join-Path $installDir 'bridge_pairing_relay.ts') -Force

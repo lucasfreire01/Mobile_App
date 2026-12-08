@@ -1,3 +1,17 @@
+function uniqueGateways() {
+  const unique = new Map<string, (typeof devices extends Map<string, infer T> ? T : never)>()
+  const preferred = process.env.SAGANEXUS_DHCP_IP
+  for (const gateway of devices.values()) {
+    const key = gateway.mac.toLowerCase()
+    const existing = unique.get(key)
+    if (!existing || (gateway.ip === preferred && existing.ip !== preferred) ||
+        (existing.ip !== preferred && gateway.ip !== preferred && gateway.ip.localeCompare(existing.ip) < 0)) {
+      unique.set(key, gateway)
+    }
+  }
+  return [...unique.values()]
+}
+
 // Node 24: node scripts/gateway_lan_bridge.ts <Wi-Fi IP> <Ethernet IP>
 // Discovery carries public identity only. Pairing uses the authenticated HTTPS relay.
 import http from 'node:http'
@@ -70,7 +84,7 @@ async function updatePairing(
         return
       }
     }
-    await pairingRelay.tick([...devices.values()])
+    await pairingRelay.tick(uniqueGateways())
   } finally {
     pairingUpdating = false
   }
@@ -168,7 +182,7 @@ const discoveryServer = http.createServer((req, res) => {
     JSON.stringify({
       service: 'saganexus-lan-bridge-v1',
       pc: pcIdentity,
-      gateways: [...devices.values()],
+      gateways: uniqueGateways(),
       ...(pairingRelay?.publicSession() ? { pairing: pairingRelay.publicSession() } : {}),
     })
   )

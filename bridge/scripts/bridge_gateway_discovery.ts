@@ -184,7 +184,7 @@ export function createGatewayDiscovery(
         }
       })
     )
-    console.log(`Discovery: ${devices.size} gateway(s)`)
+    console.log(`Discovery: ${new Set([...devices.values()].map(device => device.mac.toLowerCase())).size} gateway(s)`)
   }
   return { devices, scan, fastScan }
 }

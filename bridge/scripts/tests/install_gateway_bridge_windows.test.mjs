@@ -16,6 +16,9 @@ test('Windows bridge scripts satisfy networking, firewall, DHCP and syntax invar
   assert.equal(install.includes('127\\. '), false, 'IPv4 loopback regex must not contain a stray space')
   assert.equal(install.includes("-Name 'Ethernet*'"), false, 'ICS Ethernet detection must not depend on localized adapter name')
   assert.match(install, /-Profile Private,Public/)
+  assert.match(install, /\$ethernet = @\(Get-PhysicalEthernetAdapters\)/)
+  assert.match(install, /\$ethernetAdapters = @\(Get-PhysicalEthernetAdapters\)/)
+
   assert.match(install, /Start-Service -Name SharedAccess -ErrorAction Stop/)
   assert.match(install, /WaitForStatus\('Running'/)
   assert.match(install, /if \(-not \x60\$public.SharingEnabled.*EnableSharing\(0\)/)
@@ -41,4 +44,17 @@ test('Windows bridge scripts satisfy networking, firewall, DHCP and syntax invar
     )
     assert.equal(check.status, 0, check.stderr || check.stdout)
   }
+})
+
+test('uninstaller restores recorded network ownership, never guesses legacy settings', async () => {
+  const install = await readFile(installPath, 'utf8')
+  const uninstall = await readFile(new URL('../uninstall_gateway_bridge_windows.ps1', import.meta.url), 'utf8')
+  assert.ok(install.indexOf('network-state.json') < install.indexOf('EnableSharing(0)'))
+  assert.match(install, /ownedPublic/)
+  assert.match(install, /ownedPrivate/)
+  assert.match(uninstall, /if \(-not \$item.owned\) \{ continue \}/)
+  assert.match(uninstall, /DisableSharing/)
+  assert.match(uninstall, /beforeAddresses/)
+  assert.match(uninstall, /beforeDhcp/)
+  assert.ok(uninstall.indexOf('Legacy installation has no network ownership record') < uninstall.indexOf('Unregister-ScheduledTask'))
 })
