@@ -63,7 +63,10 @@ test('discovery exposes only public session metadata and delivers to the selecte
   await f.relay.tick([device])
   assert.deepEqual(f.submitted, [{ target: device, code: enrollmentCode }])
   assert.deepEqual(f.events, ['submitted'])
-  assert.equal(f.calls.at(-1).options.body, JSON.stringify({ outcome: 'submitted' }))
+  const results = f.calls.filter(call => call.url.endsWith('/result'))
+  assert.equal(results.length, 1)
+  assert.equal(results[0].options.body, JSON.stringify({ outcome: 'submitted' }))
+  assert.ok(f.calls.at(-1).url.endsWith('/gateway-bridge-sessions'))
 })
 
 test('retries a lost receipt without submitting the code to the device again', async () => {
