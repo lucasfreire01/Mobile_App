@@ -1,13 +1,16 @@
 ﻿$ErrorActionPreference = 'Stop'
-$failureLog = Join-Path $env:TEMP 'saganexus-gateway-install-error.log'
+. (Join-Path $PSScriptRoot 'bridge_log_windows.ps1')
+$stage = 'INSTALLER'
 trap {
-  $_ | Out-String | Set-Content -Path $failureLog -Encoding UTF8
+  Write-BridgeError $stage $_
+  Write-BridgeLog 'INSTALLER' 'FATAL' ("Installation failed at " + $stage)
   throw
 }
-
+Write-BridgeLog 'INSTALLER' 'INFO' 'Installation started'
 if (-not ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
   $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}"' -f $PSCommandPath
   $process = Start-Process powershell.exe -Verb RunAs -ArgumentList $arguments -Wait -PassThru
+  Write-BridgeLog "INSTALLER" $(if ($process.ExitCode -eq 0) {"OK"} else {"ERROR"}) ("Elevated installer exit=" + $process.ExitCode)
   exit $process.ExitCode
 }
 
@@ -56,28 +59,34 @@ if (-not `$public.SharingEnabled -or `$public.SharingConnectionType -ne 0 -or -n
       Start-Sleep -Seconds 1
     }
     if (-not $ethernetAddress) { throw 'ICS não atribuiu um IPv4 válido à Ethernet.' }
+    Write-BridgeLog "NETWORK" "OK" "ICS confirmed"
     Write-Output "ICS configurado: $($internet[0].Name) -> $($ethernet[0].Name)"
   } catch {
+    Write-BridgeError "NETWORK" $_
     if ($ethernet.Count -gt 0) { throw }
     Write-Warning "ICS não foi configurado: $($_.Exception.Message). A ponte continuará sendo instalada sem Ethernet."
   }
+  $script:stage = "FIREWALL"
   foreach ($rule in @(@{ Name = 'SagaNexus Gateway Discovery Beacon'; Ports = '8786'; Protocol = 'UDP' }, @{ Name = 'SagaNexus Gateway Bridge Discovery'; Ports = '8787'; Protocol = 'TCP' }, @{ Name = 'SagaNexus Gateway Bridge Pairing'; Ports = '8800-8863'; Protocol = 'TCP' })) {
     Remove-NetFirewallRule -DisplayName $rule.Name -ErrorAction SilentlyContinue
     New-NetFirewallRule -DisplayName $rule.Name -Direction Inbound -Action Allow -Protocol $rule.Protocol -LocalPort $rule.Ports -Profile Private,Public | Out-Null
   }
+  Write-BridgeLog "FIREWALL" "OK" "Firewall rules configured"
 }
 
+$stage = "NETWORK"
 Configure-BridgeNetworking
+$stage = "DEPENDENCIES"
 
 $source = [IO.Path]::GetFullPath((Split-Path -Parent $PSCommandPath))
 $trustCertificate = Join-Path $source 'saganexus-internal.cer'
 if (Test-Path $trustCertificate -PathType Leaf) {
-  try { Import-Certificate -FilePath $trustCertificate -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' -ErrorAction Stop | Out-Null } catch { }
-  try { Import-Certificate -FilePath $trustCertificate -CertStoreLocation 'Cert:\LocalMachine\Root' -ErrorAction Stop | Out-Null } catch { }
+  try { Import-Certificate -FilePath $trustCertificate -CertStoreLocation 'Cert:\LocalMachine\TrustedPublisher' -ErrorAction Stop | Out-Null } catch { Write-BridgeError "CERTIFICATE" $_ }
+  try { Import-Certificate -FilePath $trustCertificate -CertStoreLocation 'Cert:\LocalMachine\Root' -ErrorAction Stop | Out-Null } catch { Write-BridgeError "CERTIFICATE" $_ }
 }
 $installDir = Join-Path $env:LOCALAPPDATA 'SagaNexus\GatewayBridge'
-$bridgeLog = Join-Path $installDir 'bridge.log'
-$installLog = Join-Path $installDir 'install.log'
+$bridgeLog = $script:BridgeLogPath
+$runStarted = $null
 $taskName = 'SagaNexus Gateway Bridge'
 $ethernetAdapters = Get-PhysicalEthernetAdapters
 if ($ethernetAdapters.Count -gt 1) {
@@ -89,10 +98,12 @@ $ethernetIp = if ($ethernetInterface) { (Get-NetIPAddress -InterfaceIndex $ether
   Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' } |
   Select-Object -First 1).IPAddress } else { $null }
 if ($ethernetInterface -and -not $ethernetIp) { throw "A interface Ethernet '$($ethernetInterface.Name)' está ativa, mas não possui IPv4." }
-$files = @('node.exe', 'gateway_lan_bridge.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts')
+$files = @('node.exe', 'bridge_log_windows.ps1', 'gateway_lan_bridge.ts', 'bridge_network_interfaces.ts', 'bridge_gateway_discovery.ts', 'bridge_tcp_tunnels.ts', 'bridge_pairing_relay.ts', 'gateway_dhcp.ts')
 foreach ($command in @('ssh.exe', 'ssh-keyscan.exe')) { if (-not (Get-Command $command -ErrorAction SilentlyContinue)) { throw "OpenSSH obrigatório não encontrado: $command" } }
 foreach ($file in $files) { if (-not (Test-Path (Join-Path $source $file) -PathType Leaf)) { throw "Pacote incompleto: $file" } }
 
+Write-BridgeLog "DEPENDENCIES" "OK" "Package and OpenSSH verified"
+$stage = "FILES"
 New-Item -ItemType Directory -Force -Path $installDir | Out-Null
 Stop-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
 $installedNode = Join-Path $installDir 'node.exe'
@@ -100,50 +111,58 @@ Get-Process -Name node -ErrorAction SilentlyContinue | Where-Object {
   try { $_.Path -eq $installedNode } catch { $false }
 } | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 500
-try {
-  $probe = [IO.File]::Open($installLog, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-  $probe.Dispose()
-} catch {
-  $installLog = Join-Path $installDir ('bridge-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
-}
-Add-Content -Path $installLog -Value "`r`n[$(Get-Date -Format o)] Início da instalação. source=$source"
-Add-Content -Path $installLog -Value "[$(Get-Date -Format o)] Instalação sem exigência de Ethernet; a ponte fará detecção automática da rede."
-
 $node = Join-Path $installDir 'node.exe'
 $bridge = Join-Path $installDir 'gateway_lan_bridge.ts'
+Copy-Item (Join-Path $source 'bridge_log_windows.ps1') $installDir -Force
 Copy-Item (Join-Path $source 'node.exe') $node -Force
 Copy-Item (Join-Path $source 'gateway_lan_bridge.ts') $bridge -Force
 Copy-Item (Join-Path $source 'bridge_pairing_relay.ts') (Join-Path $installDir 'bridge_pairing_relay.ts') -Force
+Copy-Item (Join-Path $source 'bridge_network_interfaces.ts') (Join-Path $installDir 'bridge_network_interfaces.ts') -Force
+Copy-Item (Join-Path $source 'bridge_gateway_discovery.ts') (Join-Path $installDir 'bridge_gateway_discovery.ts') -Force
+Copy-Item (Join-Path $source 'bridge_tcp_tunnels.ts') (Join-Path $installDir 'bridge_tcp_tunnels.ts') -Force
 Copy-Item (Join-Path $source 'gateway_dhcp.ts') (Join-Path $installDir 'gateway_dhcp.ts') -Force
 
-& $node --version 2>&1 | Add-Content -Path $installLog
-if ($LASTEXITCODE -ne 0) { throw "Node não conseguiu iniciar; consulte $installLog" }
-Add-Content -Path $installLog -Value "[$(Get-Date -Format o)] Node validado: $node"
-
+Write-BridgeLog 'FILES' 'OK' 'Bridge files copied'
+$stage = 'DEPENDENCIES'
+$nodeVersion = & $node --version 2>&1
+$nodeExit = $LASTEXITCODE
+if ($nodeExit -ne 0) { throw "Node exit=$nodeExit; $nodeVersion" }
+Write-BridgeLog 'DEPENDENCIES' 'OK' "Node validated: $nodeVersion"
+$stage = 'TASK'
 $powershell = Join-Path $PSHOME 'powershell.exe'
 $ignoredPattern = 'virtual|loopback|bluetooth|tailscale|zerotier|vpn|tunnel|docker|podman|wsl|hyper-v|vethernet|bridge|tap|wintun|wireguard|openvpn'
 $ethernetLookup = if ($ethernetInterfaceName) { "(Get-NetAdapter -Name '$ethernetInterfaceName' -ErrorAction SilentlyContinue).ifIndex" } else { '$null' }
 $ethernetAliasArg = if ($ethernetInterfaceName) { "'$ethernetInterfaceName'" } else { '$null' }
-$command = "`$ignoredPattern = '$ignoredPattern'; `$ethernetAlias = $ethernetAliasArg; `$ethernetIfIndex = $ethernetLookup; `$wifiIp = `$null; for (`$i = 0; `$i -lt 15; `$i++) { `$wifiIfIndex = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { -not `$ethernetIfIndex -or `$_.ifIndex -ne `$ethernetIfIndex } | Sort-Object RouteMetric, InterfaceMetric | Where-Object { `$adapter = Get-NetAdapter -InterfaceIndex `$_.ifIndex -ErrorAction SilentlyContinue; `$adapter -and `$adapter.Status -eq 'Up' -and `"`$(`$adapter.Name) `$(`$adapter.InterfaceDescription)`" -notmatch `$ignoredPattern } | Select-Object -First 1).ifIndex; if (`$wifiIfIndex) { `$wifiIp = (Get-NetIPAddress -InterfaceIndex `$wifiIfIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { `$_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1).IPAddress }; if (`$wifiIp) { break }; Start-Sleep -Seconds 2 }; if (-not `$wifiIp) { throw 'Wi-Fi IPv4 não encontrado; conecte o PC ao mesmo Wi-Fi do celular.' }; if (`$ethernetAlias) { `$env:SAGANEXUS_ETHERNET_INTERFACE = `$ethernetAlias; `$ethernetIp = (Get-NetIPAddress -InterfaceAlias `$ethernetAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { `$_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1).IPAddress; if (`$ethernetIp) { `$parts = `$ethernetIp.Split('.'); `$leaseIp = (`$parts[0..2] -join '.') + '.2'; `$env:SAGANEXUS_DHCP='1'; `$env:SAGANEXUS_DHCP_SERVER=`$ethernetIp; `$env:SAGANEXUS_DHCP_IP=`$leaseIp; `$env:SAGANEXUS_DHCP_BIND=`$ethernetIp } }; & '$node' '$bridge' `$wifiIp *>> '$bridgeLog'"
-$action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"$command`""
+$command = "`$ignoredPattern = '$ignoredPattern'; `$ethernetAlias = $ethernetAliasArg; `$ethernetIfIndex = $ethernetLookup; `$wifiIp = `$null; for (`$i = 0; `$i -lt 15; `$i++) { `$wifiIfIndex = (Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object { -not `$ethernetIfIndex -or `$_.ifIndex -ne `$ethernetIfIndex } | Sort-Object RouteMetric, InterfaceMetric | Where-Object { `$adapter = Get-NetAdapter -InterfaceIndex `$_.ifIndex -ErrorAction SilentlyContinue; `$adapter -and `$adapter.Status -eq 'Up' -and `"`$(`$adapter.Name) `$(`$adapter.InterfaceDescription)`" -notmatch `$ignoredPattern } | Select-Object -First 1).ifIndex; if (`$wifiIfIndex) { `$wifiIp = (Get-NetIPAddress -InterfaceIndex `$wifiIfIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { `$_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1).IPAddress }; if (`$wifiIp) { break }; Start-Sleep -Seconds 2 }; if (-not `$wifiIp) { throw 'Wi-Fi IPv4 não encontrado; conecte o PC ao mesmo Wi-Fi do celular.' }; Write-BridgeLog 'NETWORK' 'OK' ('Wi-Fi IPv4=' + `$wifiIp); if (`$ethernetAlias) { `$env:SAGANEXUS_ETHERNET_INTERFACE = `$ethernetAlias; `$ethernetIp = (Get-NetIPAddress -InterfaceAlias `$ethernetAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { `$_.IPAddress -notmatch '^(127\.|169\.254\.)' } | Select-Object -First 1).IPAddress; if (`$ethernetIp) { `$parts = `$ethernetIp.Split('.'); `$leaseIp = (`$parts[0..2] -join '.') + '.2'; `$env:SAGANEXUS_DHCP='1'; `$env:SAGANEXUS_DHCP_SERVER=`$ethernetIp; `$env:SAGANEXUS_DHCP_IP=`$leaseIp; `$env:SAGANEXUS_DHCP_BIND=`$ethernetIp } }; `$ErrorActionPreference = 'Continue'; & (Join-Path `$PSScriptRoot 'node.exe') (Join-Path `$PSScriptRoot 'gateway_lan_bridge.ts') `$wifiIp 2>&1 | ForEach-Object { `$msg = [string]`$_; `$component = if (`$msg -match '^DHCP') {'DHCP'} elseif (`$msg -match '^Discovery:|^Gateway beacon') {'DISCOVERY'} elseif (`$msg -match '^Backend') {'BACKEND'} elseif (`$msg -match '^Pareamento') {'PAIRING'} elseif (`$msg -match '^SSH') {'SSH'} else {'BRIDGE'}; `$level = if (`$_ -is [System.Management.Automation.ErrorRecord] -or `$msg -match 'error|falhou|indispon.vel|unavailable|failed|exception') {'ERROR'} elseif (`$msg -match '^Discovery: 0|Waiting|^Pareamento: failed') {'WARN'} elseif (`$msg -match '^Bridge listening|^DHCP listening|^Discovery: [1-9]|^Pareamento: submitted|^Backend activation OK') {'OK'} else {'INFO'}; Write-BridgeLog `$component `$level `$msg }; `$code = `$LASTEXITCODE; Write-BridgeLog 'BRIDGE' `$(if (`$code -eq 0) {'INFO'} else {'ERROR'}) ('Node exit=' + `$code); exit `$code"
+$runner = Join-Path $installDir 'run-bridge.ps1'
+@'
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'bridge_log_windows.ps1')
+trap { Write-BridgeError 'BRIDGE' $_; exit 1 }
+Write-BridgeLog 'BRIDGE' 'INFO' 'Scheduled bridge starting'
+'@ + [Environment]::NewLine + $command | Set-Content -Path $runner -Encoding UTF8
+
+$action = New-ScheduledTaskAction -Execute $powershell -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$runner`""
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
-Add-Content -Path $installLog -Value "[$(Get-Date -Format o)] Tarefa registrada. node=$node bridge=$bridge"
+Write-BridgeLog "TASK" "OK" "Scheduled task registered"
+$runStarted = (Get-Date).ToUniversalTime().ToString("o")
 Start-ScheduledTask -TaskName $taskName
 for ($attempt = 0; $attempt -lt 30; $attempt++) {
   Start-Sleep -Seconds 1
-  if (Select-String -Path $bridgeLog -Pattern 'Discovery: [1-9][0-9]* gateway\(s\)' -Quiet -ErrorAction SilentlyContinue) { break }
+  if ((Get-Content $bridgeLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[([^\]]+)\].*Discovery: [1-9][0-9]* gateway\(s\)' -and $Matches[1] -ge $runStarted } | Select-Object -First 1)) { break }
 }
 $task = Get-ScheduledTask -TaskName $taskName
 $info = Get-ScheduledTaskInfo -TaskName $taskName
-Add-Content -Path $installLog -Value "[$(Get-Date -Format o)] Tarefa: state=$($task.State) lastResult=$($info.LastTaskResult) lastRun=$($info.LastRunTime)"
-if ($info.LastTaskResult -ne 0 -and $task.State -ne 'Running') { throw "A tarefa falhou (LastTaskResult=$($info.LastTaskResult)); consulte $installLog" }
-if (-not (Select-String -Path $bridgeLog -Pattern 'Discovery: [1-9][0-9]* gateway\(s\)' -Quiet -ErrorAction SilentlyContinue)) {
+Write-BridgeLog "TASK" "INFO" "state=$($task.State) lastResult=$($info.LastTaskResult) lastRun=$($info.LastRunTime)"
+if ($task.State -ne 'Running') { throw "A tarefa falhou (LastTaskResult=$($info.LastTaskResult)); consulte $bridgeLog" }
+if (-not ((Get-Content $bridgeLog -Tail 200 -ErrorAction SilentlyContinue | Where-Object { $_ -match '^\[([^\]]+)\].*Discovery: [1-9][0-9]* gateway\(s\)' -and $Matches[1] -ge $runStarted } | Select-Object -First 1))) {
   $neighborAlias = if ($ethernetInterface) { $ethernetInterface.Name } else { 'Ethernet' }
   $neighbors = (Get-NetNeighbor -InterfaceAlias $neighborAlias -AddressFamily IPv4 -ErrorAction SilentlyContinue | Out-String).Trim()
-  Add-Content -Path $installLog -Value "[$(Get-Date -Format o)] Gateway não encontrado após 30s. Ethernet neighbors:`r`n$neighbors"
-  Write-Warning "Ponte instalada, mas nenhum gateway foi encontrado após 30s; consulte $installLog"
+  Write-BridgeLog "DISCOVERY" "WARN" "Gateway not found after 30s. Ethernet neighbors: $neighbors"
+  Write-Warning "Ponte instalada, mas nenhum gateway foi encontrado após 30s; consulte $bridgeLog"
 }
+Write-BridgeLog "INSTALLER" "OK" "Installation completed; task state=$($task.State)"
 Write-Output "Ponte instalada. Log: $bridgeLog"
