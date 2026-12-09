@@ -87,13 +87,57 @@ if (-not `$public.SharingEnabled -or `$public.SharingConnectionType -ne 0 -or -n
     try {
       & $icsScript
     } finally { Remove-Item $icsScript -Force -ErrorAction SilentlyContinue }
-    for ($attempt = 0; $attempt -lt 15; $attempt++) {
-      $ethernetAddress = Get-NetIPAddress -InterfaceIndex $ethernet[0].ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
-        Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.PrefixOrigin -ne 'WellKnown' }
-      if ($ethernetAddress) { break }
-      Start-Sleep -Seconds 1
+    function Wait-IcsEthernet {
+      for ($attempt = 0; $attempt -lt 20; $attempt++) {
+        $addresses = @(Get-NetIPAddress -InterfaceIndex $ethernet[0].ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+          Where-Object { $_.IPAddress -notmatch '^(127\.|169\.254\.)' -and $_.AddressState -eq 'Preferred' })
+        $listeners = @(Get-NetUDPEndpoint -LocalPort 67 -ErrorAction SilentlyContinue)
+        foreach ($address in $addresses) {
+          if ($listeners.LocalAddress -contains $address.IPAddress) { return $address }
+        }
+        Start-Sleep -Seconds 1
+      }
     }
-    if (-not $ethernetAddress) { throw 'ICS não atribuiu um IPv4 válido à Ethernet.' }
+    $ethernetAddress = Wait-IcsEthernet
+    if (-not $ethernetAddress) {
+      $ownership = Get-Content -Raw $networkStatePath | ConvertFrom-Json
+      if (-not $ownership.ownedPublic -or -not $ownership.ownedPrivate) { throw 'ICS recovery refused: sharing is not owned by SagaNexus.' }
+      # Recover only the inactive Wi-Fi Direct adapter holding the ICS default address.
+      $conflicts = @(Get-NetIPAddress -IPAddress '192.168.137.1' -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceIndex -ne $ethernet[0].ifIndex })
+      if ($conflicts.Count -ne 1) { throw 'ICS Ethernet IPv4/DHCP unavailable; no unique stale hotspot address.' }
+      $conflict = $conflicts[0]
+      $virtual = Get-NetAdapter -IncludeHidden -InterfaceIndex $conflict.InterfaceIndex -ErrorAction Stop
+      if ($virtual.Status -ne 'Disconnected' -or $virtual.InterfaceDescription -notmatch 'Wi-Fi Direct Virtual Adapter' -or $conflict.AddressState -ne 'Tentative') { throw 'ICS recovery refused: conflicting address is not an inactive hotspot.' }
+      function Get-OwnedIcsConfigurations {
+        $current = New-Object -ComObject HNetCfg.HNetShare
+        $configs = @{}
+        foreach ($connection in @($current.EnumEveryConnection())) {
+          $props = $current.NetConnectionProps($connection)
+          $id = $props.Guid.ToString().Trim('{}').ToLowerInvariant()
+          $cfg = $current.INetSharingConfigurationForINetConnection.Invoke($connection)
+          if ($cfg.SharingEnabled -and (($cfg.SharingConnectionType -eq 0 -and $id -ne $internetGuid) -or ($cfg.SharingConnectionType -eq 1 -and $id -ne $ethernetGuid))) { throw 'Unrelated ICS sharing detected.' }
+          $configs[$id] = $cfg
+        }
+        if (-not $configs.ContainsKey($internetGuid) -or -not $configs.ContainsKey($ethernetGuid)) { throw 'ICS adapters missing.' }
+        return $configs
+      }
+      $configs = Get-OwnedIcsConfigurations
+      Write-BridgeLog 'NETWORK' 'WARN' 'Recovering stale inactive Wi-Fi Direct ICS address'
+      $hotspot = Get-Service icssvc -ErrorAction SilentlyContinue
+      if ($hotspot -and $hotspot.Status -eq 'Running') { Stop-Service icssvc -ErrorAction Stop }
+      $configs = Get-OwnedIcsConfigurations
+      if ($configs[$ethernetGuid].SharingEnabled) { $configs[$ethernetGuid].DisableSharing() }
+      if ($configs[$internetGuid].SharingEnabled) { $configs[$internetGuid].DisableSharing() }
+      Get-NetIPAddress -InterfaceIndex $virtual.ifIndex -IPAddress '192.168.137.1' -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction Stop
+      Start-Sleep -Seconds 2
+      $configs = Get-OwnedIcsConfigurations
+      $configs[$internetGuid].EnableSharing(0)
+      $configs[$ethernetGuid].EnableSharing(1)
+      $configs = Get-OwnedIcsConfigurations
+      if (-not $configs[$internetGuid].SharingEnabled -or $configs[$internetGuid].SharingConnectionType -ne 0 -or -not $configs[$ethernetGuid].SharingEnabled -or $configs[$ethernetGuid].SharingConnectionType -ne 1) { throw 'ICS recovery sharing verification failed.' }
+      $ethernetAddress = Wait-IcsEthernet
+    }
+    if (-not $ethernetAddress) { throw 'ICS não atribuiu IPv4 e DHCP válidos à Ethernet.' }
     Write-BridgeLog "NETWORK" "OK" "ICS confirmed"
     Write-Output "ICS configurado: $($internet[0].Name) -> $($ethernet[0].Name)"
   } catch {

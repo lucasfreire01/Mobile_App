@@ -64,3 +64,18 @@ test('uninstaller restores recorded network ownership, never guesses legacy sett
   assert.match(uninstall, /beforeDhcp/)
   assert.ok(uninstall.indexOf('Legacy installation has no network ownership record') < uninstall.indexOf('Unregister-ScheduledTask'))
 })
+
+test('ICS recovery verifies DHCP and only repairs owned inactive hotspot conflicts', async () => {
+  const install = await readFile(installPath, 'utf8')
+  assert.match(install, /Get-NetUDPEndpoint -LocalPort 67/)
+  assert.match(install, /\$listeners\.LocalAddress -contains \$address\.IPAddress/)
+  assert.match(install, /\$address|AddressState -eq 'Preferred'/)
+  assert.match(install, /-not \$ownership\.ownedPublic -or -not \$ownership\.ownedPrivate/)
+  assert.match(install, /\$virtual\.Status -ne 'Disconnected'/)
+  assert.match(install, /Wi-Fi Direct Virtual Adapter/)
+  assert.match(install, /\$conflict\.AddressState -ne 'Tentative'/)
+  assert.match(install, /Unrelated ICS sharing detected/)
+  assert.match(install, /Get-NetIPAddress -InterfaceIndex \$virtual\.ifIndex -IPAddress '192\.168\.137\.1'/)
+  assert.ok(install.indexOf('ICS recovery refused: sharing') < install.indexOf('Stop-Service icssvc'))
+  assert.match(install, /\$ethernetAddress = Wait-IcsEthernet/)
+})
