@@ -302,3 +302,56 @@ test('SSH enrollment checks host selection before POST and persists trust after 
   assert.match(body, /IdentitiesOnly=yes/)
   assert.match(body, /StrictHostKeyChecking=yes/)
 })
+
+test('429 on receipt respects Retry-After and retries only receipt', async () => {
+  let now = Date.now()
+  let calls = 0, submissions = 0, receipts = 0
+  const relay = new BridgePairingRelay('https://backend.example/api/v1', {
+    now: () => now,
+    identity: { bridgeId: sessionId, token: 'P'.repeat(43) },
+    onEvent() {},
+    submit: async () => { submissions++ },
+    fetch: async (url) => {
+      calls++
+      if (url.endsWith('/gateway-bridge-sessions')) return Response.json({ sessionId, expiresAt: now + 900000, bridgeToken })
+      if (url.endsWith('/poll')) return Response.json({ status: 'approved', gatewayMac: device.mac, enrollmentCode })
+      receipts++
+      if (receipts === 1) return new Response('', { status: 429, headers: { 'Retry-After': '60' } })
+      return Response.json({ status: 'submitted' })
+    },
+  })
+  await relay.tick([device])
+  await relay.tick([device])
+  assert.equal(calls, 3)
+  now += 59999
+  await relay.tick([device])
+  assert.equal(calls, 3)
+  now++
+  await relay.tick([device])
+  assert.equal(receipts, 2)
+  assert.equal(submissions, 1)
+  assert.equal(calls, 5)
+})
+
+test('429 with missing Retry-After uses progressive backoff', async () => {
+  let now = Date.now(), calls = 0
+  const relay = new BridgePairingRelay('https://backend.example/api/v1', {
+    now: () => now,
+    identity: { bridgeId: sessionId, token: 'P'.repeat(43) },
+    onEvent() {},
+    fetch: async () => { calls++; return new Response('', { status: 429 }) },
+  })
+  await relay.tick([device])
+  now += 29999
+  await relay.tick([device])
+  assert.equal(calls, 1)
+  now++
+  await relay.tick([device])
+  assert.equal(calls, 2)
+  now += 59999
+  await relay.tick([device])
+  assert.equal(calls, 2)
+  now++
+  await relay.tick([device])
+  assert.equal(calls, 3)
+})

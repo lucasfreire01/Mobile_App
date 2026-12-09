@@ -12,6 +12,7 @@ type Session = PublicSession & { bridgeToken: string }
 type Receipt = 'submitted' | 'failed'
 type Options = {
   fetch?: typeof fetch
+  now?: () => number
   submit?: typeof submitTrustedGateway
   identity?: { bridgeId: string; token: string }
   onConfirmation?: (code: string, expiresAt: number) => void
@@ -349,6 +350,10 @@ export class BridgePairingRelay {
   private receipt?: Receipt
   private busy = false
   private unavailable = false
+  private retryAt = 0
+  private throttleDelay = 30_000
+
+  private now() { return this.options.now?.() ?? Date.now() }
 
   constructor(apiUrl: string, options: Options) {
     this.base = `${backendApi(apiUrl)}/gateway-bridge-sessions`
@@ -356,7 +361,7 @@ export class BridgePairingRelay {
   }
 
   publicSession(): PublicSession | undefined {
-    if (!this.session || Date.now() >= this.session.expiresAt) return undefined
+    if (!this.session || this.now() >= this.session.expiresAt) return undefined
     return { sessionId: this.session.sessionId, expiresAt: this.session.expiresAt }
   }
 
@@ -373,14 +378,30 @@ export class BridgePairingRelay {
       body: body === undefined ? undefined : JSON.stringify(body),
     })
     if (!response.ok) {
+      if (response.status === 429) {
+        const header = response.headers.get('Retry-After')
+        const now = this.now()
+        let delay = this.throttleDelay
+        if (header && /^\d+$/.test(header.trim())) {
+          const seconds = Number(header)
+          if (Number.isFinite(seconds)) delay = Math.max(delay, seconds * 1000)
+        } else if (header) {
+          const date = Date.parse(header)
+          if (Number.isFinite(date)) delay = Math.max(delay, date - now)
+        }
+        this.retryAt = now + delay
+        this.throttleDelay = Math.min(300_000, this.throttleDelay * 2)
+      }
       if (response.status === 404 && path.endsWith('/poll') && !this.receipt) this.session = undefined
       throw new Error('Backend de pareamento HTTP ' + response.status)
     }
+    this.retryAt = 0
+    this.throttleDelay = 30_000
     return (await response.json()) as Record<string, unknown>
   }
 
   async tick(devices: Device[]) {
-    if (this.busy) return
+    if (this.busy || this.now() < this.retryAt) return
     this.busy = true
     try {
       if (!this.publicSession()) {
@@ -399,7 +420,7 @@ export class BridgePairingRelay {
           !/^[a-f0-9-]{36}$/i.test(created.sessionId) ||
           typeof created.expiresAt !== 'number' ||
           !Number.isFinite(created.expiresAt) ||
-          created.expiresAt <= Date.now() ||
+          created.expiresAt <= this.now() ||
           typeof created.bridgeToken !== 'string' ||
           !/^[A-Za-z0-9_-]{43}$/.test(created.bridgeToken)
         )
