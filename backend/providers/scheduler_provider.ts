@@ -11,39 +11,43 @@ export default class SchedulerProvider {
     const scheduler = new ToadScheduler()
 
     const migrationRunner = new CloudConnexaMigrationRunner()
+    const runMigration = async () => {
+      const result = await migrationRunner.run()
+      logger.info(
+        { event: 'cloudconnexa_account_migration_finished', ...result },
+        'CloudConnexa account migration finished'
+      )
+      return result
+    }
+    const logMigrationFailure = (error: unknown) =>
+      logger.error(
+        {
+          event: 'cloudconnexa_account_migration_failed',
+          errorName: error instanceof Error ? error.name : 'UnknownError',
+        },
+        'CloudConnexa account migration failed'
+      )
     const migrationTask = new AsyncTask(
       'cloudconnexa-account-migration',
       async () => {
-        await migrationRunner.run()
+        const result = await runMigration()
+        if (result.status !== 'failed') retry.stop()
       },
-      (error: Error) =>
-        logger.error(
-          { event: 'cloudconnexa_account_migration_failed', errorName: error.name },
-          'CloudConnexa account migration failed'
-        )
+      logMigrationFailure
     )
-    void migrationRunner
-      .run()
-      .then((result) => {
-        logger.info(
-          { event: 'cloudconnexa_account_migration_finished', ...result },
-          'CloudConnexa account migration finished'
-        )
-      })
-      .catch((error: unknown) => {
-        logger.error(
-          {
-            event: 'cloudconnexa_account_migration_failed',
-            errorName: error instanceof Error ? error.name : 'UnknownError',
-          },
-          'CloudConnexa account migration failed'
-        )
-        scheduler.addSimpleIntervalJob(
-          new SimpleIntervalJob({ minutes: 5, runImmediately: false }, migrationTask, {
-            preventOverrun: true,
-          })
-        )
-      })
+    const retry = new SimpleIntervalJob({ minutes: 5, runImmediately: false }, migrationTask, {
+      preventOverrun: true,
+    })
+    let stopping = false
+    void runMigration().then(
+      (result) => {
+        if (!stopping && result.status === 'failed') scheduler.addSimpleIntervalJob(retry)
+      },
+      (error: unknown) => {
+        logMigrationFailure(error)
+        if (!stopping) scheduler.addSimpleIntervalJob(retry)
+      }
+    )
 
     const gatewayStatusJob = new GatewayStatusJob()
     const task = new AsyncTask(
@@ -81,6 +85,7 @@ export default class SchedulerProvider {
 
     // Gracefully stop scheduler on app shutdown
     this.app.terminating(async () => {
+      stopping = true
       scheduler.stop()
     })
   }

@@ -1,0 +1,11 @@
+# SagaNexus — progresso
+
+- **T01 concluída** em 09/12/2026. Gateway Browan 96 com VPN, SSH e recuperação após reinicialização aprovados (PHYSICAL_REBOOT_ACCEPTED). Preservar o gateway e o agente R4.
+- **T02 em andamento**. Patch conciliado em 10/12 no checkout principal, branch windows-bridge-exe, base 1cc21de. Preservada a cobertura local do scheduler.
+- **Alterações**. Serviços CloudConnexa e de migração verificam por GET os recursos atuais e mantêm o perfil e os snapshots se houver divergência. Scheduler encerra retries após sucesso ou reconciliação. Preflight legado rejeita --apply antes de ler backups ou abrir conexões. Testes correspondentes atualizados.
+- **Validação no lucas**. Typecheck, 19/19 testes focados, 8/8 do preflight e regressão completa 200/200. A suíte completa usou PostgreSQL 16 descartável e uma chave SSH sintética temporária para os testes de enrollment.
+- **Implantação**. Nenhuma implantação, alteração de permissões de produção ou intervenção no gateway 96. O preflight continua somente leitura.
+- **Verificação por gateway**. `node ace.js cloudconnexa:verify-gateway <gateway-id>` verifica os recursos registrados na conta atual e autenticação SSH com fingerprint fixada. ID fornecido em execução. Preflight legado consulta o ID de `old-binding.json` e exige `metadata.json.target` com host, network, connector, service, group, backendHost e backendConnector. Não usa tenant, nome nem ID fixos.
+- **Validação adicional**. Typecheck passou, 9/9 testes do preflight. Ace descobriu o novo comando e os testes de ID inválido e inexistente passaram em PostgreSQL descartável.
+- **Bloqueio operacional**. Health público verificado em 10/12 com HTTP 200, status ok e database ok. Acesso administrativo da EC2 ainda não localizado nas configurações SSH consultadas de lucas/ST010. Aguardando indicação do canal usado na T01 para validar release, grants e SSH real. Usuário confirmou uma única conta CloudConnexa; migração entre contas fica fora da validação disponível.
+- **Próxima ação**. Executar a verificação no backend com acesso autorizado e o gateway selecionado. Confirmar recursos e SSH na conta atual. Uma bancada com duas contas só se aplica se for necessário validar uma transferência entre contas. Não iniciar T03 antes de aprovar T02.

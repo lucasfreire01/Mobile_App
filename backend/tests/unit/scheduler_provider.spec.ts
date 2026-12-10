@@ -2,7 +2,7 @@ import { test } from '@japa/runner'
 import SchedulerProvider from '#providers/scheduler_provider'
 import CloudConnexaMigrationRunner from '#services/cloud_connexa_migration_runner'
 import GatewayStatusJob from '#jobs/gateway_status_job'
-import { SimpleIntervalJob, ToadScheduler } from 'toad-scheduler'
+import { type SimpleIntervalJob, ToadScheduler } from 'toad-scheduler'
 
 test.group('SchedulerProvider', (group) => {
   let originalMigrationRun: typeof CloudConnexaMigrationRunner.prototype.run
@@ -80,6 +80,55 @@ test.group('SchedulerProvider', (group) => {
 
     assert.equal(addedJobs, 2)
   })
+
+  test('schedules migration retry for a returned failure', async ({ assert }) => {
+    let migrationRetryTask: { id: string; executeAsync: () => Promise<void> } | undefined
+    let migrationCalls = 0
+    let stopped = false
+    CloudConnexaMigrationRunner.prototype.run = async () => {
+      migrationCalls += 1
+      return { status: migrationCalls === 1 ? 'failed' : 'completed', migrated: 0 }
+    }
+    ToadScheduler.prototype.addSimpleIntervalJob = function (job: SimpleIntervalJob) {
+      const { task } = job as unknown as { task: NonNullable<typeof migrationRetryTask> }
+      if (task.id === 'cloudconnexa-account-migration') {
+        migrationRetryTask = task
+        job.stop = () => { stopped = true }
+      }
+    }
+    ToadScheduler.prototype.stop = function () {}
+
+    const terminating = (callback: () => Promise<void>) => {
+      void callback
+    }
+    await new SchedulerProvider({ terminating } as never).ready()
+    await new Promise((resolve) => setImmediate(resolve))
+
+    assert.equal(migrationCalls, 1)
+    assert.isDefined(migrationRetryTask)
+    await migrationRetryTask!.executeAsync()
+    assert.equal(migrationCalls, 2)
+    assert.isTrue(stopped)
+  })
+
+  for (const status of ['cleanup_pending', 'reconciliation_required'] as const) {
+    test(`preserves ${status} without scheduling migration retry`, async ({ assert }) => {
+      let addedJobs = 0
+      CloudConnexaMigrationRunner.prototype.run = async () => ({ status, migrated: 0 })
+      ToadScheduler.prototype.addSimpleIntervalJob = function () {
+        addedJobs += 1
+      }
+      ToadScheduler.prototype.stop = function () {}
+
+      const terminating = (callback: () => Promise<void>) => {
+        void callback
+      }
+      await new SchedulerProvider({ terminating } as never).ready()
+      await new Promise((resolve) => setImmediate(resolve))
+
+      assert.equal(addedJobs, 1)
+    })
+  }
 
   test('keeps the status task error callback covered', async ({ assert }) => {
     let addedTask: { task: { errorHandler: (error: Error) => void } } | undefined

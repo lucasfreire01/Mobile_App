@@ -71,6 +71,47 @@ test.group('CloudConnexa upstream errors', () => {
     assert.notInclude(calls, 'POST /api/v1/networks/ip-services')
   })
 
+  test('verifies all registered resources in the current account using only reads', async ({
+    assert,
+  }) => {
+    const service = new CloudConnexaService()
+    const transport = service as unknown as {
+      request(method: string, path: string): Promise<unknown>
+    }
+    transport.request = async (method, path) => {
+      assert.equal(method, 'GET')
+      if (path === '/api/v1/networks/registered-network') {
+        return { connectors: [{ id: 'unrelated' }, { id: 'registered-connector' }] }
+      }
+      assert.include(path, '/api/v1/networks/ip-services?')
+      return {
+        content: [
+          {
+            id: 'registered-service',
+            type: 'SERVICE_DESTINATION',
+            networkItemId: 'registered-network',
+            routes: [{ subnet: '10.42.0.126/32' }],
+          },
+        ],
+      }
+    }
+    const registered = {
+      networkId: 'registered-network',
+      connectorId: 'registered-connector',
+      ipServiceId: 'registered-service',
+    }
+    assert.isTrue(await service.ownsGatewayResources('10.42.0.126', registered))
+    assert.isFalse(await service.ownsGatewayResources('10.42.0.127', registered))
+    for (const field of ['networkId', 'connectorId', 'ipServiceId'] as const) {
+      assert.isFalse(
+        await service.ownsGatewayResources('10.42.0.126', {
+          ...registered,
+          [field]: 'different',
+        })
+      )
+    }
+  })
+
   test('paginates discovery before reusing a matching service', async ({ assert }) => {
     const service = new CloudConnexaService() as any
     const calls: string[] = []
@@ -108,7 +149,9 @@ test.group('CloudConnexa upstream errors', () => {
       methods.push(method)
       if (method === 'GET')
         return {
-          content: [{ id: 'wrong', type: 'NETWORK_SERVICE', routes: [{ subnet: '10.42.0.126/32' }] }],
+          content: [
+            { id: 'wrong', type: 'NETWORK_SERVICE', routes: [{ subnet: '10.42.0.126/32' }] },
+          ],
           totalPages: 1,
         }
       if (path === '/api/v1/networks')

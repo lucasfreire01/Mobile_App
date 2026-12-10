@@ -217,8 +217,13 @@ export default class CloudConnexaService {
     }
   }
 
+  async ownsGatewayResources(managementIp: string, registered: GatewayVpnResources) {
+    return (await this.findExistingGatewayResources(managementIp, registered)) !== null
+  }
+
   private async findExistingGatewayResources(
-    managementIp: string
+    managementIp: string,
+    registered?: GatewayVpnResources
   ): Promise<GatewayVpnResources | null> {
     const route = `${managementIp}/32`
     const pageSize = 100
@@ -242,20 +247,24 @@ export default class CloudConnexaService {
 
         const networkId = item.networkItemId
         if (!networkId) continue
+        if (
+          registered &&
+          (registered.networkId !== networkId || registered.ipServiceId !== item.id)
+        )
+          continue
         const network = await this.request<{ connectors?: Array<{ id?: string }> }>(
           'GET',
           `/api/v1/networks/${networkId}`
         )
-        const connectorId = network.connectors?.[0]?.id
+        const connectorId = registered
+          ? network.connectors?.find(({ id }) => id === registered.connectorId)?.id
+          : network.connectors?.[0]?.id
         if (!connectorId) continue
 
         return { networkId, connectorId, ipServiceId: item.id }
       }
 
-      if (
-        items.length < pageSize ||
-        response.totalPages === page
-      ) {
+      if (items.length < pageSize || response.totalPages === page) {
         break
       }
     }

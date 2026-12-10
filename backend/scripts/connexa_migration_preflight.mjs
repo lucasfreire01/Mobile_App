@@ -7,15 +7,24 @@ import { parseEnv } from 'node:util';
 import { isIPv4 } from 'node:net';
 import { pathToFileURL } from 'node:url';
 
-export const target = Object.freeze({
-  host: 'saganexus2.api.openvpn.com',
-  network: '1978969b-fe2b-4487-83e5-20d899bb7020',
-  connector: '761644d1-288e-4d5c-893f-b76172ba861b',
-  service: '9030cd59-e9e3-4548-8e5b-a5f1c835861d',
-  group: 'a453bbba-a31a-4e91-b967-647b5eea6b78',
-  backendHost: '517304bb-5c11-42db-a330-5eaf6047f5d5',
-  backendConnector: 'e7c862fa-aea3-48a2-abbf-1f375b73388c',
-});
+export function validateTarget(target) {
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  requireCheck(target && typeof target.host === 'string'
+    && /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.api\.openvpn\.com$/.test(target.host)
+    && ['network', 'connector', 'service', 'group', 'backendHost', 'backendConnector']
+      .every((key) => typeof target[key] === 'string' && uuid.test(target[key])), 'invalid_target');
+  return target;
+}
+
+function bindingId(binding) {
+  const snapshot = Array.isArray(binding) && binding.length === 1 ? binding[0] : binding;
+  const value = snapshot?.id ?? snapshot?.gatewayId;
+  const id = Number(value);
+  requireCheck(/^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(id)
+    && (snapshot.id == null || snapshot.gatewayId == null || String(snapshot.id) === String(snapshot.gatewayId)),
+  'backup_gateway_mismatch');
+  return id;
+}
 
 function requireCheck(condition, code) {
   if (!condition) throw new Error(code);
@@ -28,7 +37,8 @@ export function readPrivate(file) {
   return readFileSync(file, 'utf8');
 }
 
-export function validateEnvironments(current, prepared) {
+export function validateEnvironments(current, prepared, target) {
+  validateTarget(target);
   const url = new URL(prepared.CLOUDCONNEXA_BASE_URL);
   requireCheck(url.protocol === 'https:' && url.hostname === target.host && !url.username
     && !url.password && !url.port && !url.search && !url.hash && url.pathname === '/', 'wrong_target_account');
@@ -46,7 +56,7 @@ export function validateGateway(rows, binding) {
   requireCheck(rows.length === 1, 'gateway_name_not_unique');
   const gateway = rows[0];
   const old = Array.isArray(binding) && binding.length === 1 ? binding[0] : binding;
-  requireCheck(old && String(old.id ?? old.gatewayId) === String(gateway.id), 'backup_gateway_mismatch');
+  requireCheck(bindingId(binding) === Number(gateway.id), 'backup_gateway_mismatch');
   function snapshot(value) {
     function field(snake, camel) {
       requireCheck(Object.hasOwn(value, snake) || Object.hasOwn(value, camel), 'backup_gateway_mismatch');
@@ -68,12 +78,14 @@ export function validateGateway(rows, binding) {
   }
   const current = snapshot(gateway);
   requireCheck(JSON.stringify(current) === JSON.stringify(snapshot(old)), 'backup_gateway_mismatch');
-  requireCheck(current.name === 'Teste' && current.provider === 'cloudconnexa'
+  requireCheck(typeof current.name === 'string' && current.name.trim() && current.provider === 'cloudconnexa'
     && isIPv4(current.ip), 'gateway_identity_invalid');
   return { id: gateway.id, ip: current.ip, networkId: (current.resourceIds ?? current.legacy)[0] };
 }
 
-export async function inspectTarget(prepared, gateway, request = fetch) {
+export async function inspectTarget(prepared, gateway, target, request = fetch) {
+  validateTarget(target);
+  validateEnvironments(prepared, prepared, target);
   const base = `https://${target.host}`;
   async function json(path, init = {}) {
     const response = await request(base + path, { ...init, redirect: 'error', signal: AbortSignal.timeout(8000) });
@@ -108,39 +120,18 @@ export async function inspectTarget(prepared, gateway, request = fetch) {
     pending: ['verify_ssh_access_policy', 'verify_profile_identity', 'coordinate_backend_and_gateway_vpn', 'prepare_atomic_binding_update_and_rollback'] };
 }
 
-export async function applyMigration(backupDirectory, runtimeDirectory = '/opt/saganexus/current', gatewayId = 25) {
-  requireCheck(process.getuid() === 0, 'run_as_root');
-  requireCheck(backupDirectory && resolve(backupDirectory).startsWith('/var/backups/saganexus/'), 'backup_directory_required');
-  const current = parseEnv(readFileSync(join(runtimeDirectory, '.env'), 'utf8'));
-  requireCheck(current.CLOUDCONNEXA_BASE_URL === `https://${target.host}`, 'wrong_target_account');
-  requireCheck(current.DB_CONNECTION === 'pg', 'postgres_required');
-  const require = createRequire(join(runtimeDirectory, 'package.json'));
-  const { Client } = require('pg');
-  const client = new Client({ host: current.DB_HOST, port: Number(current.DB_PORT), user: current.DB_USER,
-    password: current.DB_PASSWORD, database: current.DB_DATABASE, connectionTimeoutMillis: 5000, statement_timeout: 5000 });
-  await client.connect();
-  try {
-    await client.query('BEGIN');
-    const result = await client.query('SELECT id,name,management_ip_address,vpn_provider,vpn_resources,cc_network_id,cc_connector_id,cc_ip_service_id FROM gateways WHERE id=$1 FOR UPDATE', [gatewayId]);
-    requireCheck(result.rows.length === 1 && result.rows[0].name === 'Teste', 'gateway_identity_invalid');
-    const row = result.rows[0];
-    const resources = { networkId: target.network, connectorId: target.connector, routeId: target.service };
-    await client.query('UPDATE gateways SET vpn_resources=$1::jsonb, cc_network_id=$2, cc_connector_id=$3, cc_ip_service_id=$4, updated_at=NOW() WHERE id=$5', [JSON.stringify(resources), target.network, target.connector, target.service, gatewayId]);
-    await client.query('COMMIT');
-    return { migrationApplied: true, applyAllowed: true, gatewayId, resources };
-  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error; }
-  finally { await client.end(); }
-}
-
 export async function main(backupDirectory, runtimeDirectory = '/opt/saganexus/current', options = {}) {
+  requireCheck(!options.apply, 'migration_apply_unavailable');
   requireCheck(process.getuid() === 0, 'run_as_root');
   requireCheck(backupDirectory && resolve(backupDirectory).startsWith('/var/backups/saganexus/'), 'backup_directory_required');
   const files = Object.fromEntries(['old.env', 'new.env', 'old-binding.json', 'old-backend.conf', 'new-backend.conf', 'metadata.json']
     .map((name) => [name, readPrivate(join(backupDirectory, name))]));
-  JSON.parse(files['metadata.json']);
+  const target = validateTarget(JSON.parse(files['metadata.json'])?.target);
+  const binding = JSON.parse(files['old-binding.json']);
+  const gatewayId = bindingId(binding);
   const current = parseEnv(readFileSync(join(runtimeDirectory, '.env'), 'utf8'));
   const prepared = parseEnv(files['new.env']);
-  validateEnvironments(current, prepared);
+  validateEnvironments(current, prepared, target);
   requireCheck(current.DB_CONNECTION === 'pg', 'postgres_required');
   const require = createRequire(join(runtimeDirectory, 'package.json'));
   const { Client } = require('pg');
@@ -150,22 +141,22 @@ export async function main(backupDirectory, runtimeDirectory = '/opt/saganexus/c
   let gateway;
   try {
     await client.connect();
-    const result = await client.query('SELECT id, name, management_ip_address, vpn_provider, vpn_resources, cc_network_id, cc_connector_id, cc_ip_service_id FROM gateways WHERE name = $1', ['Teste']);
-    gateway = validateGateway(result.rows, JSON.parse(files['old-binding.json']));
+    const result = await client.query('SELECT id, name, management_ip_address, vpn_provider, vpn_resources, cc_network_id, cc_connector_id, cc_ip_service_id FROM gateways WHERE id = $1', [gatewayId]);
+    gateway = validateGateway(result.rows, binding);
   } finally { await client.end(); }
-  const result = await inspectTarget(prepared, gateway);
-  return options.apply ? await applyMigration(backupDirectory, runtimeDirectory, options.gatewayId ?? 25) : result;
+  return inspectTarget(prepared, gateway, target);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   try {
-    const apply = process.argv.includes('--apply');
-    const gatewayArg = process.argv.find((arg) => arg.startsWith('--gateway-id='));
-    console.log(JSON.stringify(await main(process.argv[2], process.argv[3] && !process.argv[3].startsWith('--') ? process.argv[3] : '/opt/saganexus/current', { apply, gatewayId: gatewayArg ? Number(gatewayArg.split('=')[1]) : 25 })));
+    const args = process.argv.slice(2);
+    requireCheck(!args.includes('--apply'), 'migration_apply_unavailable');
+    requireCheck(args.length <= 2 && !args.some((arg) => arg.startsWith('--')), 'unsupported_argument');
+    console.log(JSON.stringify(await main(...args)));
   }
   catch (error) {
     // Never print raw transport/DB errors: they may contain credentials or response bodies.
-    const code = /^(?:private_backup_required|wrong_target_account|prepared_credentials_incomplete|unrelated_env_change|gateway_name_not_unique|backup_gateway_mismatch|gateway_identity_invalid|gateway_binding_missing|oauth_http_\d+|resource_http_\d+|oauth_token_missing|target_\w+_mismatch|run_as_root|backup_directory_required|postgres_required)$/.test(error?.message)
+    const code = /^(?:migration_apply_unavailable|unsupported_argument|invalid_target|private_backup_required|wrong_target_account|prepared_credentials_incomplete|unrelated_env_change|gateway_name_not_unique|backup_gateway_mismatch|gateway_identity_invalid|gateway_binding_missing|oauth_http_\d+|resource_http_\d+|oauth_token_missing|target_\w+_mismatch|run_as_root|backup_directory_required|postgres_required)$/.test(error?.message)
       ? error.message : 'preflight_failed_review_locally';
     console.log(JSON.stringify({ error: code, migrationApplied: false, applyAllowed: false }));
     process.exitCode = 1;
